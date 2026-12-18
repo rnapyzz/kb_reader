@@ -83,3 +83,15 @@ fn push_rows<'a>(
         }
     }
 }
+
+/// ツリーの中のファイルを、全部1つのリストにする（リンクの飛び先を探すときに使う）
+pub fn all_files(nodes: &[Node]) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for node in nodes {
+        match &node.children {
+            Some(children) => files.extend(all_files(children)),
+            None => files.push(node.path.clone()),
+        }
+    }
+    files
+}

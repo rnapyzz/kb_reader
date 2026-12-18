@@ -259,11 +259,12 @@ fn list_item(line: &str) -> Option<Block> {
 }
 
 /// 行の中の装飾の種類
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Inline {
     Bold,
     Code,
-    Link,
+    /// リンク。中身は飛び先（`[[ページ]]` のページ名や、`[文字](URL)` のURL）
+    Link(String),
 }
 
 /// 行の中の `**太字**`、`` `コード` ``、`[[リンク]]`、`[文字](URL)` を読む。
@@ -301,8 +302,8 @@ pub fn inline(src: &str) -> (String, Vec<(Range<usize>, Inline)>) {
             if let Some(end) = r.find("]]") {
                 // `[[ページ|表示名]]` は表示名を、`[[フォルダ/ページ]]` はそのまま出す
                 let inner = &r[..end];
-                let shown = inner.rsplit_once('|').map_or(inner, |(_, b)| b);
-                push(&mut out, shown, Inline::Link);
+                let (target, shown) = inner.split_once('|').unwrap_or((inner, inner));
+                push(&mut out, shown, Inline::Link(target.to_string()));
                 rest = &r[end + 2..];
                 continue;
             }
@@ -310,7 +311,8 @@ pub fn inline(src: &str) -> (String, Vec<(Range<usize>, Inline)>) {
         if let Some(r) = rest.strip_prefix('[') {
             if let Some(close) = r.find("](") {
                 if let Some(paren) = r[close + 2..].find(')') {
-                    push(&mut out, &r[..close], Inline::Link);
+                    let target = &r[close + 2..close + 2 + paren];
+                    push(&mut out, &r[..close], Inline::Link(target.to_string()));
                     rest = &r[close + 2 + paren + 1..];
                     continue;
                 }
@@ -376,8 +378,15 @@ mod tests {
     fn 行の中の装飾() {
         let (text, spans) = inline("**太字**と`code`と[[ページ|表示]]");
         assert_eq!(text, "太字とcodeと表示");
-        let kinds: Vec<Inline> = spans.iter().map(|(_, k)| *k).collect();
-        assert_eq!(kinds, vec![Inline::Bold, Inline::Code, Inline::Link]);
+        let kinds: Vec<Inline> = spans.iter().map(|(_, k)| k.clone()).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                Inline::Bold,
+                Inline::Code,
+                Inline::Link("ページ".to_string())
+            ]
+        );
         assert_eq!(&text[spans[0].0.clone()], "太字");
     }
 }

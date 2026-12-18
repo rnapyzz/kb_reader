@@ -32,8 +32,12 @@ fn initial_root() -> Option<PathBuf> {
 
 fn main() {
     let root = initial_root();
+    let zoom = Config::load().zoom.unwrap_or(1.0);
 
-    Application::new().run(|cx: &mut App| {
+    Application::new().run(move |cx: &mut App| {
+        // キーと操作を結びつける（文字の大きさ、戻る）
+        viewer::bind_keys(cx);
+
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("Markdownビューワー".into()),
@@ -46,8 +50,13 @@ fn main() {
             ))),
             ..Default::default()
         };
-        cx.open_window(options, |_window, cx| cx.new(|_| Viewer::new(root)))
-            .unwrap();
+        cx.open_window(options, |window, cx| {
+            let view = cx.new(|cx| Viewer::new(root, zoom, cx));
+            // 開いたらすぐキー操作を受け取れるようにする
+            view.read(cx).focus_handle.focus(window);
+            view
+        })
+        .unwrap();
         cx.on_window_closed(|cx| cx.quit()).detach();
     });
 }

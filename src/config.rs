@@ -1,4 +1,4 @@
-//! 設定ファイル。開くフォルダの場所を覚えておく。
+//! 設定ファイル。開くフォルダの場所と、文字の大きさを覚えておく。
 //! 置き場所は OS の決まった場所（Mac なら ~/Library/Application Support/manager-app/config.toml）
 
 use std::{fs, path::PathBuf};
@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     /// 開くフォルダ。まだ選んでいなければ None
     pub root: Option<PathBuf>,
+    /// 文字の大きさの倍率。1.0 がふつう
+    pub zoom: Option<f32>,
 }
 
 /// 設定ファイルの場所
@@ -25,6 +27,15 @@ impl Config {
         match fs::read_to_string(&path) {
             Ok(text) => toml::from_str(&text).unwrap_or_default(),
             Err(_) => Config::default(),
+        }
+    }
+
+    /// 設定ファイルを読んで、一部だけ書き換えて、保存する
+    pub fn update(change: impl FnOnce(&mut Config)) {
+        let mut config = Config::load();
+        change(&mut config);
+        if let Err(e) = config.save() {
+            eprintln!("設定を保存できませんでした：{e}");
         }
     }
 
