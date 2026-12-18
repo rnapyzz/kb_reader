@@ -1,0 +1,46 @@
+mod config;
+mod markdown;
+mod tree;
+mod viewer;
+
+use std::path::PathBuf;
+
+use gpui::{
+    App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+};
+
+use config::Config;
+use viewer::Viewer;
+
+/// 開くフォルダを決める。
+/// 1. 起動するときにパスを渡されたら、それを使う（`cargo run -- ~/vault/...`。設定には保存しない）
+/// 2. なければ、設定ファイルに覚えているフォルダ
+/// 3. どちらもなければ None。画面で選んでもらう
+fn initial_root() -> Option<PathBuf> {
+    let from_args = std::env::args().nth(1).map(PathBuf::from);
+    from_args
+        .filter(|root| root.is_dir())
+        .or_else(|| Config::load().root.filter(|root| root.is_dir()))
+}
+
+fn main() {
+    let root = initial_root();
+
+    Application::new().run(|cx: &mut App| {
+        let options = WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some("Markdownビューワー".into()),
+                ..Default::default()
+            }),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1100.), px(760.)),
+                cx,
+            ))),
+            ..Default::default()
+        };
+        cx.open_window(options, |_window, cx| cx.new(|_| Viewer::new(root)))
+            .unwrap();
+        cx.on_window_closed(|cx| cx.quit()).detach();
+    });
+}

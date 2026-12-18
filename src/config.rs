@@ -1,0 +1,40 @@
+//! 設定ファイル。開くフォルダの場所を覚えておく。
+//! 置き場所は OS の決まった場所（Mac なら ~/Library/Application Support/manager-app/config.toml）
+
+use std::{fs, path::PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Config {
+    /// 開くフォルダ。まだ選んでいなければ None
+    pub root: Option<PathBuf>,
+}
+
+/// 設定ファイルの場所
+fn path() -> Option<PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("manager-app").join("config.toml"))
+}
+
+impl Config {
+    /// 設定ファイルを読む。ないとき・読めないときは、空の設定にする
+    pub fn load() -> Config {
+        let Some(path) = path() else {
+            return Config::default();
+        };
+        match fs::read_to_string(&path) {
+            Ok(text) => toml::from_str(&text).unwrap_or_default(),
+            Err(_) => Config::default(),
+        }
+    }
+
+    /// 設定ファイルに書く。フォルダがなければ作る
+    pub fn save(&self) -> Result<(), String> {
+        let path = path().ok_or("設定ファイルの場所が分かりません")?;
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let text = toml::to_string(self).map_err(|e| e.to_string())?;
+        fs::write(&path, text).map_err(|e| e.to_string())
+    }
+}

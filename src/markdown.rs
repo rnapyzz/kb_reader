@@ -1,0 +1,383 @@
+//! Markdownを1行ずつ読んで、表示する部品（ブロック）に分ける。
+//! クレートには頼らず、ナレッジベースで使っている書き方だけを読む。
+
+use std::ops::Range;
+
+/// 読んだ結果。frontmatter と本文のブロックに分かれる
+pub struct Document {
+    pub frontmatter: Vec<(String, String)>,
+    pub blocks: Vec<Block>,
+}
+
+/// 本文の1かたまり
+pub enum Block {
+    /// 見出し。level は `#` の数
+    Heading { level: usize, text: String },
+    /// 段落。空行までの行をまとめたもの
+    Paragraph(Vec<String>),
+    /// リストの1項目。indent は字下げの段数
+    ListItem {
+        indent: usize,
+        marker: Marker,
+        text: String,
+    },
+    /// 引用（`>`）
+    Quote(Vec<String>),
+    /// 区切り線（`---`）
+    Rule,
+    /// コードブロック（```）
+    Code { lang: String, lines: Vec<String> },
+    /// 表。1行目が見出しの行
+    Table(Vec<Vec<String>>),
+}
+
+/// リストの頭の印
+pub enum Marker {
+    Bullet,
+    Number(String),
+    Task(bool),
+}
+
+pub fn parse(text: &str) -> Document {
+    let mut lines = text.lines().peekable();
+
+    // frontmatter：先頭が `---` なら、次の `---` までを「キー: 値」として読む
+    let mut frontmatter: Vec<(String, String)> = Vec::new();
+    if lines.peek() == Some(&"---") {
+        lines.next();
+        for line in lines.by_ref() {
+            if line == "---" {
+                break;
+            }
+            let trimmed = line.trim_start();
+            if let Some(item) = trimmed.strip_prefix("- ") {
+                // `tags:` の下に `  - a` と並ぶ形は、直前の値につなげる
+                if let Some((_, value)) = frontmatter.last_mut() {
+                    if !value.is_empty() {
+                        value.push_str(", ");
+                    }
+                    value.push_str(item.trim());
+                }
+            } else if let Some((key, value)) = line.split_once(':') {
+                frontmatter.push((key.trim().to_string(), value.trim().to_string()));
+            }
+        }
+    }
+
+    let mut blocks = Vec::new();
+    let mut paragraph: Vec<String> = Vec::new();
+
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim_start();
+
+        // 段落以外のものが来たら、それまでの段落を閉じる
+        let is_paragraph_line = !trimmed.is_empty()
+            && !trimmed.starts_with("```")
+            && !trimmed.starts_with("<!--")
+            && heading(line).is_none()
+            && !is_rule(trimmed)
+            && !trimmed.starts_with('>')
+            && !trimmed.starts_with('|')
+            && list_item(line).is_none();
+        if !is_paragraph_line && !paragraph.is_empty() {
+            blocks.push(Block::Paragraph(std::mem::take(&mut paragraph)));
+        }
+
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        // コードブロック：閉じの ``` までを、そのまま持つ
+        if let Some(rest) = trimmed.strip_prefix("```") {
+            let lang = rest.trim().to_string();
+            let mut code = Vec::new();
+            for l in lines.by_ref() {
+                if l.trim_start().starts_with("```") {
+                    break;
+                }
+                code.push(l.to_string());
+            }
+            blocks.push(Block::Code { lang, lines: code });
+            continue;
+        }
+
+        // HTMLのコメント（テンプレートの書き方の説明など）は出さない
+        if trimmed.starts_with("<!--") {
+            let mut current = trimmed;
+            while !current.contains("-->") {
+                match lines.next() {
+                    Some(l) => current = l,
+                    None => break,
+                }
+            }
+            continue;
+        }
+
+        if let Some((level, text)) = heading(line) {
+            blocks.push(Block::Heading {
+                level,
+                text: text.to_string(),
+            });
+            continue;
+        }
+
+        if is_rule(trimmed) {
+            blocks.push(Block::Rule);
+            continue;
+        }
+
+        // 引用：`>` で始まる行が続くあいだをまとめる
+        if trimmed.starts_with('>') {
+            let mut quote = vec![strip_quote(trimmed)];
+            while let Some(next) = lines.peek() {
+                let next = next.trim_start();
+                if !next.starts_with('>') {
+                    break;
+                }
+                quote.push(strip_quote(next));
+                lines.next();
+            }
+            blocks.push(Block::Quote(quote));
+            continue;
+        }
+
+        // 表：`|` で始まる行が続くあいだをまとめる。`|---|` の行は飛ばす
+        if trimmed.starts_with('|') {
+            let mut rows = vec![table_cells(trimmed)];
+            while let Some(next) = lines.peek() {
+                let next = next.trim_start();
+                if !next.starts_with('|') {
+                    break;
+                }
+                rows.push(table_cells(next));
+                lines.next();
+            }
+            rows.retain(|row| !is_separator_row(row));
+            blocks.push(Block::Table(rows));
+            continue;
+        }
+
+        if let Some(item) = list_item(line) {
+            blocks.push(item);
+            continue;
+        }
+
+        paragraph.push(trimmed.trim_end().to_string());
+    }
+
+    if !paragraph.is_empty() {
+        blocks.push(Block::Paragraph(paragraph));
+    }
+
+    Document {
+        frontmatter,
+        blocks,
+    }
+}
+
+/// `## 見出し` なら (2, "見出し") を返す
+fn heading(line: &str) -> Option<(usize, &str)> {
+    let level = line.chars().take_while(|c| *c == '#').count();
+    if level == 0 || level > 6 {
+        return None;
+    }
+    let rest = &line[level..];
+    if rest.is_empty() {
+        return Some((level, ""));
+    }
+    rest.strip_prefix(' ').map(|text| (level, text.trim()))
+}
+
+/// `---` `***` `___` のように、同じ記号が3つ以上だけの行
+fn is_rule(trimmed: &str) -> bool {
+    let chars: Vec<char> = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+    chars.len() >= 3 && ['-', '*', '_'].iter().any(|m| chars.iter().all(|c| c == m))
+}
+
+fn strip_quote(trimmed: &str) -> String {
+    let rest = trimmed.trim_start_matches('>');
+    rest.strip_prefix(' ').unwrap_or(rest).to_string()
+}
+
+fn table_cells(trimmed: &str) -> Vec<String> {
+    let inner = trimmed.trim().trim_start_matches('|').trim_end_matches('|');
+    inner
+        .split('|')
+        .map(|cell| cell.trim().to_string())
+        .collect()
+}
+
+fn is_separator_row(row: &[String]) -> bool {
+    row.iter()
+        .all(|cell| !cell.is_empty() && cell.chars().all(|c| matches!(c, '-' | ':' | ' ')))
+}
+
+/// `- [ ] やること` や `1. 手順` を読む。字下げは2文字で1段
+fn list_item(line: &str) -> Option<Block> {
+    let spaces: usize = line
+        .chars()
+        .take_while(|c| c.is_whitespace())
+        .map(|c| if c == '\t' { 4 } else { 1 })
+        .sum();
+    let indent = spaces / 2;
+    let rest = line.trim_start();
+
+    let body = rest
+        .strip_prefix("- ")
+        .or_else(|| rest.strip_prefix("* "))
+        .or_else(|| rest.strip_prefix("+ "));
+    if let Some(body) = body {
+        let (marker, text) = if let Some(t) = body.strip_prefix("[ ]") {
+            (Marker::Task(false), t)
+        } else if let Some(t) = body
+            .strip_prefix("[x]")
+            .or_else(|| body.strip_prefix("[X]"))
+        {
+            (Marker::Task(true), t)
+        } else {
+            (Marker::Bullet, body)
+        };
+        return Some(Block::ListItem {
+            indent,
+            marker,
+            text: text.trim().to_string(),
+        });
+    }
+
+    // 番号つきのリスト：数字のあとに `. `
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if !digits.is_empty() {
+        if let Some(text) = rest[digits.len()..].strip_prefix(". ") {
+            return Some(Block::ListItem {
+                indent,
+                marker: Marker::Number(digits),
+                text: text.trim().to_string(),
+            });
+        }
+    }
+    None
+}
+
+/// 行の中の装飾の種類
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Inline {
+    Bold,
+    Code,
+    Link,
+}
+
+/// 行の中の `**太字**`、`` `コード` ``、`[[リンク]]`、`[文字](URL)` を読む。
+/// 記号を取りのぞいた文字列と、「どこからどこまでが何の装飾か」の一覧を返す
+pub fn inline(src: &str) -> (String, Vec<(Range<usize>, Inline)>) {
+    let mut out = String::new();
+    let mut spans = Vec::new();
+    let mut rest = src;
+
+    // 記号のあいだの文字を out に足して、その範囲を spans に記録する
+    let mut push = |out: &mut String, text: &str, kind: Inline| {
+        let start = out.len();
+        out.push_str(text);
+        if start < out.len() {
+            spans.push((start..out.len(), kind));
+        }
+    };
+
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix("**") {
+            if let Some(end) = r.find("**") {
+                push(&mut out, &r[..end], Inline::Bold);
+                rest = &r[end + 2..];
+                continue;
+            }
+        }
+        if let Some(r) = rest.strip_prefix('`') {
+            if let Some(end) = r.find('`') {
+                push(&mut out, &r[..end], Inline::Code);
+                rest = &r[end + 1..];
+                continue;
+            }
+        }
+        if let Some(r) = rest.strip_prefix("[[") {
+            if let Some(end) = r.find("]]") {
+                // `[[ページ|表示名]]` は表示名を、`[[フォルダ/ページ]]` はそのまま出す
+                let inner = &r[..end];
+                let shown = inner.rsplit_once('|').map_or(inner, |(_, b)| b);
+                push(&mut out, shown, Inline::Link);
+                rest = &r[end + 2..];
+                continue;
+            }
+        }
+        if let Some(r) = rest.strip_prefix('[') {
+            if let Some(close) = r.find("](") {
+                if let Some(paren) = r[close + 2..].find(')') {
+                    push(&mut out, &r[..close], Inline::Link);
+                    rest = &r[close + 2 + paren + 1..];
+                    continue;
+                }
+            }
+        }
+        // 装飾でなければ、1文字だけそのまま足して進む
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        rest = &rest[ch.len_utf8()..];
+    }
+
+    (out, spans)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frontmatterを本文から外す() {
+        let doc = parse("---\n状態: 進行中\ntags:\n  - a\n  - b\n---\n# 見出し");
+        assert_eq!(
+            doc.frontmatter,
+            vec![
+                ("状態".to_string(), "進行中".to_string()),
+                ("tags".to_string(), "a, b".to_string()),
+            ]
+        );
+        assert!(matches!(&doc.blocks[0], Block::Heading { level: 1, text } if text == "見出し"));
+    }
+
+    #[test]
+    fn 空行で段落を分ける() {
+        let doc = parse("1行目\n2行目\n\n次の段落");
+        assert!(matches!(&doc.blocks[0], Block::Paragraph(l) if l.len() == 2));
+        assert!(matches!(&doc.blocks[1], Block::Paragraph(l) if l.len() == 1));
+    }
+
+    #[test]
+    fn チェックボックスと字下げ() {
+        let doc = parse("- [ ] まだ\n  - [x] できた");
+        assert!(matches!(
+            &doc.blocks[0],
+            Block::ListItem {
+                indent: 0,
+                marker: Marker::Task(false),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &doc.blocks[1],
+            Block::ListItem { indent: 1, marker: Marker::Task(true), text } if text == "できた"
+        ));
+    }
+
+    #[test]
+    fn 表の区切りの行を飛ばす() {
+        let doc = parse("| a | b |\n|---|---|\n| 1 | 2 |");
+        assert!(matches!(&doc.blocks[0], Block::Table(rows) if rows.len() == 2));
+    }
+
+    #[test]
+    fn 行の中の装飾() {
+        let (text, spans) = inline("**太字**と`code`と[[ページ|表示]]");
+        assert_eq!(text, "太字とcodeと表示");
+        let kinds: Vec<Inline> = spans.iter().map(|(_, k)| *k).collect();
+        assert_eq!(kinds, vec![Inline::Bold, Inline::Code, Inline::Link]);
+        assert_eq!(&text[spans[0].0.clone()], "太字");
+    }
+}
