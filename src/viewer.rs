@@ -43,7 +43,7 @@ const ZOOM_MIN: f32 = 0.7;
 const ZOOM_MAX: f32 = 2.0;
 
 // キーで呼べる操作（アクション）。どのキーで呼ぶかは bind_keys で決める
-actions!(viewer, [ZoomIn, ZoomOut, ZoomReset, GoBack]);
+actions!(viewer, [ZoomIn, ZoomOut, ZoomReset, GoBack, Reload]);
 
 /// キーと操作を結びつける。secondary は Mac なら cmd、Windows なら ctrl
 pub fn bind_keys(cx: &mut App) {
@@ -53,6 +53,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary--", ZoomOut, None),
         KeyBinding::new("secondary-0", ZoomReset, None),
         KeyBinding::new("secondary-[", GoBack, None),
+        KeyBinding::new("secondary-r", Reload, None),
     ]);
 }
 
@@ -78,7 +79,22 @@ pub struct Viewer {
 }
 
 impl Viewer {
-    pub fn new(root: Option<PathBuf>, zoom: f32, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        root: Option<PathBuf>,
+        zoom: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // ほかのアプリからこのウィンドウに戻ってきたら、ファイルを読み直す。
+        // ほかのアプリで書き足したり、ファイルを増やしたりしたのを、すぐ反映するため
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.reload();
+                cx.notify();
+            }
+        })
+        .detach();
+
         let mut viewer = Viewer {
             root: None,
             tree: Vec::new(),
@@ -110,6 +126,27 @@ impl Viewer {
         self.root = Some(root);
         if home.exists() {
             self.select(home);
+        }
+    }
+
+    /// ツリーと、開いているファイルを読み直す。
+    /// 開いているフォルダとスクロールの位置はそのまま残す（open_count を増やさないので、スクロールは戻らない）
+    fn reload(&mut self) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        self.tree = tree::load(&root);
+        self.files = tree::all_files(&self.tree);
+        // 消えたフォルダは、開いている印も外す
+        self.expanded.retain(|dir| dir.is_dir());
+        if let Some(path) = &self.selected {
+            self.document = Some(
+                read_to_string(path)
+                    .map(|text| markdown::parse(&text))
+                    .map_err(|e| {
+                        format!("読めませんでした（消えたか、名前が変わったかもしれません）：{e}")
+                    }),
+            );
         }
     }
 
@@ -680,6 +717,10 @@ impl Render for Viewer {
             }))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
                 this.set_zoom(1.0);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &Reload, _, cx| {
+                this.reload();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| {

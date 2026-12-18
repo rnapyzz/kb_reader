@@ -35,7 +35,7 @@ fn main() {
     let zoom = Config::load().zoom.unwrap_or(1.0);
 
     Application::new().run(move |cx: &mut App| {
-        // キーと操作を結びつける（文字の大きさ、戻る）
+        // キーと操作を結びつける（文字の大きさ、戻る、読み直し）
         viewer::bind_keys(cx);
 
         let options = WindowOptions {
@@ -51,7 +51,7 @@ fn main() {
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
-            let view = cx.new(|cx| Viewer::new(root, zoom, cx));
+            let view = cx.new(|cx| Viewer::new(root, zoom, window, cx));
             // 開いたらすぐキー操作を受け取れるようにする
             view.read(cx).focus_handle.focus(window);
             view
