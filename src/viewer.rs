@@ -13,18 +13,21 @@ use std::{
 
 use chrono::{Local, NaiveDate};
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Div,
-    FocusHandle, FontWeight, HighlightStyle, InteractiveElement, InteractiveText, IntoElement,
-    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions,
-    Pixels, Point, Render, Rgba, ScrollHandle, ScrollWheelEvent, StatefulInteractiveElement,
-    Styled, StyledText, Task, TextLayout, WeakEntity, Window, actions, canvas, combine_highlights,
-    div, fill, point, prelude::FluentBuilder, px, relative, rems, rgb, size,
+    AnyElement, App, AppContext, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context,
+    CursorStyle, Div, Entity, FocusHandle, FontWeight, HighlightStyle, InteractiveElement,
+    InteractiveText, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, PathPromptOptions, Pixels, Point, Render, Rgba, ScrollHandle, ScrollWheelEvent,
+    StatefulInteractiveElement, Styled, StyledText, Task, TextLayout, WeakEntity, Window, actions,
+    canvas, combine_highlights, div, fill, point, prelude::FluentBuilder, px, relative, rems, rgb,
+    size,
 };
 
 use crate::config::Config;
 
+use crate::input::{Cancel, Submit, TextInput};
 use crate::markdown::{self, Block, Document, Inline, Marker};
 use crate::minimap::Geometry;
+use crate::notes::{self, NoteFile};
 use crate::projects::{self, Deadline, Project, days_ago, days_left};
 use crate::selection::{Piece, Position, Selection, word_at};
 use crate::theme::{THEMES, Theme};
@@ -55,6 +58,7 @@ actions!(
         ZoomReset,
         GoBack,
         ShowProjects,
+        NewNote,
         Reload,
         ToggleThemes,
         ToggleMinimap,
@@ -72,6 +76,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-0", ZoomReset, None),
         KeyBinding::new("secondary-[", GoBack, None),
         KeyBinding::new("secondary-1", ShowProjects, None),
+        KeyBinding::new("secondary-n", NewNote, None),
         KeyBinding::new("secondary-r", Reload, None),
         KeyBinding::new("secondary-t", ToggleThemes, None),
         KeyBinding::new("secondary-c", Copy, None),
@@ -85,6 +90,16 @@ pub fn bind_keys(cx: &mut App) {
 enum Page {
     Projects,
     File(PathBuf),
+}
+
+/// 書きかけの付せん。書いているあいだにほかのページに移っても、貼る先は変わらない
+struct Draft {
+    page: PathBuf,
+    /// 選んでいた文。何も選んでいなければ空（ページ全体への付せん）
+    quote: String,
+    input: Entity<TextInput>,
+    /// 書き込めなかったときのメッセージ
+    error: Option<String>,
 }
 
 /// プロジェクト1つにつき、「次にやること」などを何個まで出すか
@@ -105,6 +120,10 @@ pub struct Viewer {
     open_count: usize,
     /// プロジェクトの一覧。出しているあいだだけ入っている（そのとき selected は None）
     projects: Option<Vec<Project>>,
+    /// 付せんのファイル（あれば）。左の一覧の上に出す
+    note_files: Vec<NoteFile>,
+    /// 書きかけの付せん。入力欄を出しているあいだだけ入っている
+    draft: Option<Draft>,
     /// これまでに開いたもの。「戻る」で1つずつ戻る
     history: Vec<Page>,
     /// 文字の大きさの倍率。1.0 がふつう
@@ -160,6 +179,8 @@ impl Viewer {
             selected: None,
             document: None,
             projects: None,
+            note_files: Vec::new(),
+            draft: None,
             open_count: 0,
             history: Vec::new(),
             zoom: zoom.clamp(ZOOM_MIN, ZOOM_MAX),
@@ -185,11 +206,13 @@ impl Viewer {
     fn set_root(&mut self, root: PathBuf) {
         self.tree = tree::load(&root);
         self.files = tree::all_files(&self.tree);
+        self.note_files = notes::load(&self.files);
         self.expanded.clear();
         self.selected = None;
         self.document = None;
         self.history.clear();
         self.projects = None;
+        self.draft = None;
         // まずホームを開いておく。なければ、プロジェクトの一覧（あれば）
         let home = root.join("ホーム.md");
         self.root = Some(root);
@@ -208,6 +231,7 @@ impl Viewer {
         };
         self.tree = tree::load(&root);
         self.files = tree::all_files(&self.tree);
+        self.note_files = notes::load(&self.files);
         if self.projects.is_some() {
             self.projects = Some(projects::load(&self.files));
         }
@@ -459,6 +483,7 @@ impl Viewer {
                     ),
             )
             .child(self.render_projects_link(cx))
+            .children(self.render_note_links(cx))
             // 下：ツリー
             .child(self.render_tree(cx))
             // いちばん下：テーマ
@@ -551,6 +576,177 @@ impl Viewer {
                 cx.notify();
             }))
             .child("プロジェクト一覧")
+    }
+
+    /// 付せんのファイルへの入口。まだ拾われていない数をつける
+    fn render_note_links(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let link = |(i, file): (usize, &NoteFile)| {
+            let path = file.path.clone();
+            div()
+                .id(("notes", i))
+                .flex()
+                .justify_between()
+                .mx_1()
+                .px_2()
+                .py(rems(0.2))
+                .rounded_md()
+                .text_sm()
+                .cursor_pointer()
+                .when(self.selected.as_ref() == Some(&file.path), |d| {
+                    d.bg(rgb(self.theme.selected_bg))
+                        .text_color(rgb(self.theme.strong))
+                })
+                .hover(|s| s.bg(rgb(self.theme.hover_bg)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open(path.clone());
+                    cx.notify();
+                }))
+                .child(if file.is_private {
+                    "付せん（01-private）"
+                } else {
+                    "付せん"
+                })
+                .child(
+                    div()
+                        .text_color(rgb(self.theme.muted))
+                        .child(file.open.to_string()),
+                )
+                .into_any_element()
+        };
+        self.note_files.iter().enumerate().map(link).collect()
+    }
+
+    /// 本文の下に出す、付せんの入力欄
+    fn render_draft(&self, draft: &Draft, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = match &self.root {
+            Some(root) => draft.page.strip_prefix(root).unwrap_or(&draft.page),
+            None => &draft.page,
+        };
+        let quote = if draft.quote.is_empty() {
+            "（ページ全体）".to_string()
+        } else {
+            draft.quote.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let theme = self.theme;
+
+        div()
+            .flex_none()
+            .w_full()
+            .px_4()
+            .py_3()
+            .border_t_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.sidebar_bg))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_action(cx.listener(|this, _: &Submit, window, cx| {
+                this.save_note(window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| {
+                this.close_note(window);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .truncate()
+                    .text_xs()
+                    .text_color(rgb(theme.muted))
+                    .child(page.with_extension("").to_string_lossy().into_owned()),
+            )
+            .child(div().truncate().text_sm().child(quote))
+            .child(
+                div()
+                    .mt_2()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(theme.accent))
+                            .bg(rgb(theme.bg))
+                            .text_color(rgb(theme.strong))
+                            .child(draft.input.clone()),
+                    )
+                    .child(
+                        small_button("save-note", "貼る", theme).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.save_note(window, cx);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        small_button("cancel-note", "やめる", theme).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.close_note(window);
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+            .children(draft.error.clone().map(|error| {
+                div()
+                    .pt_1()
+                    .text_xs()
+                    .text_color(rgb(theme.heading))
+                    .child(error)
+            }))
+    }
+
+    /// 右側全体。本文かプロジェクトの一覧と、その下の付せんの入力欄
+    fn render_main(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // 文を選び終わったら、付せんを貼るボタンを出す
+        let can_add = self.draft.is_none()
+            && self.selecting.is_none()
+            && self.selected.is_some()
+            && self.selection.is_some_and(|s| !s.is_empty());
+
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .child(self.render_content(cx))
+                    .when(can_add, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom_3()
+                                .right_4()
+                                // 後ろの本文が押されて、選択が消えるのを防ぐ
+                                .occlude()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(rgb(self.theme.border))
+                                .bg(rgb(self.theme.sidebar_bg))
+                                .child(
+                                    small_button("add-note", "付せんを貼る", self.theme)
+                                        .text_sm()
+                                        .text_color(rgb(self.theme.accent))
+                                        .py_1()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.new_note(window, cx);
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                    }),
+            )
+            .children(self.draft.as_ref().map(|d| self.render_draft(d, cx)))
     }
 
     /// プロジェクトの一覧。進行中のものは詳しく、ほかは1行ずつ出す
@@ -1335,10 +1531,68 @@ impl Viewer {
         cx.notify();
     }
 
+    /// 選んでいる文字。何も選んでいなければ空
+    fn selected_text(&self) -> String {
+        let pieces: Vec<Piece> = self.pieces.borrow().iter().map(|p| p.0.clone()).collect();
+        self.selection.map(|s| s.text(&pieces)).unwrap_or_default()
+    }
+
+    /// 付せんの入力欄を出す。書きかけがあれば、文字は残して、貼る先だけを今選んでいるところに変える
+    fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let quote = self.selected_text();
+        match (&mut self.draft, &self.selected) {
+            // 何も選んでいなければ、前の貼る先のまま続きを書く
+            (Some(_), _) if quote.is_empty() => {}
+            (Some(draft), Some(page)) => {
+                draft.page = page.clone();
+                draft.quote = quote;
+            }
+            (None, Some(page)) => {
+                self.draft = Some(Draft {
+                    page: page.clone(),
+                    quote,
+                    input: cx.new(|cx| TextInput::new("ここ古い、調べて、など", cx)),
+                    error: None,
+                });
+            }
+            // プロジェクトの一覧など、ページを開いていないとき
+            (_, None) => {}
+        }
+        if let Some(draft) = &self.draft {
+            draft.input.read(cx).focus_handle.focus(window);
+        }
+    }
+
+    /// 付せんをファイルに書いて、入力欄を閉じる
+    fn save_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(draft), Some(root)) = (&mut self.draft, &self.root) else {
+            return;
+        };
+        let input = draft.input.read(cx);
+        // 変換を決める Enter では貼らない。空のままでも貼らない
+        if input.is_composing() || input.text().trim().is_empty() {
+            return;
+        }
+        let time = Local::now().format("%Y-%m-%d %H:%M").to_string();
+        match notes::add(&draft.page, root, &draft.quote, input.text(), &time) {
+            Ok(()) => {
+                self.close_note(window);
+                self.selection = None;
+                self.reload();
+            }
+            // 書いた文字をなくさないように、入力欄は開いたままにする
+            Err(e) => draft.error = Some(format!("書き込めませんでした：{e}")),
+        }
+    }
+
+    fn close_note(&mut self, window: &mut Window) {
+        self.draft = None;
+        self.focus_handle.focus(window);
+    }
+
     /// 選んでいる文字をコピーする。何も選んでいなければ、クリップボードはそのまま
     fn copy(&self, cx: &mut Context<Self>) {
-        let pieces: Vec<Piece> = self.pieces.borrow().iter().map(|p| p.0.clone()).collect();
-        let text = self.selection.map(|s| s.text(&pieces)).unwrap_or_default();
+        let text = self.selected_text();
         if !text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
@@ -1483,11 +1737,19 @@ impl Render for Viewer {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.end_drag()),
+                cx.listener(|this, _, _, cx| {
+                    this.end_drag();
+                    // 選び終わったので、付せんのボタンを出す
+                    cx.notify();
+                }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.end_drag()),
+                cx.listener(|this, _, _, cx| {
+                    this.end_drag();
+                    // 選び終わったので、付せんのボタンを出す
+                    cx.notify();
+                }),
             )
             .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
@@ -1502,6 +1764,10 @@ impl Render for Viewer {
                 this.open_projects();
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &NewNote, window, cx| {
+                this.new_note(window, cx);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| {
                 this.go_back();
                 cx.notify();
@@ -1513,7 +1779,7 @@ impl Render for Viewer {
         let has_page = matches!(self.document, Some(Ok(_)));
         base.flex()
             .child(self.render_sidebar(cx))
-            .child(self.render_content(cx))
+            .child(self.render_main(cx))
             .when(has_page && self.minimap_open, |d| {
                 d.child(self.render_minimap(cx))
             })

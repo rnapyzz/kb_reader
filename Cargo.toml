@@ -9,3 +9,4 @@ dirs = "7.0.0"
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
+unicode-segmentation = "1.14.0"

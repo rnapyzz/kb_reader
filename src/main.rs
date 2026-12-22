@@ -6,8 +6,10 @@
 )]
 
 mod config;
+mod input;
 mod markdown;
 mod minimap;
+mod notes;
 mod projects;
 mod selection;
 mod theme;
@@ -44,6 +46,7 @@ fn main() {
     Application::new().run(move |cx: &mut App| {
         // キーと操作を結びつける（文字の大きさ、戻る、読み直し、テーマ）
         viewer::bind_keys(cx);
+        input::bind_keys(cx);
 
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
