@@ -7,6 +7,7 @@
 
 mod config;
 mod markdown;
+mod theme;
 mod tree;
 mod viewer;
 
@@ -32,10 +33,12 @@ fn initial_root() -> Option<PathBuf> {
 
 fn main() {
     let root = initial_root();
-    let zoom = Config::load().zoom.unwrap_or(1.0);
+    let config = Config::load();
+    let zoom = config.zoom.unwrap_or(1.0);
+    let theme = theme::find(config.theme.as_deref());
 
     Application::new().run(move |cx: &mut App| {
-        // キーと操作を結びつける（文字の大きさ、戻る、読み直し）
+        // キーと操作を結びつける（文字の大きさ、戻る、読み直し、テーマ）
         viewer::bind_keys(cx);
 
         let options = WindowOptions {
@@ -51,7 +54,7 @@ fn main() {
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
-            let view = cx.new(|cx| Viewer::new(root, zoom, window, cx));
+            let view = cx.new(|cx| Viewer::new(root, zoom, theme, window, cx));
             // 開いたらすぐキー操作を受け取れるようにする
             view.read(cx).focus_handle.focus(window);
             view

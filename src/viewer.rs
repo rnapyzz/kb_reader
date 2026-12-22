@@ -17,20 +17,8 @@ use gpui::{
 use crate::config::Config;
 
 use crate::markdown::{self, Block, Document, Inline, Marker};
+use crate::theme::{THEMES, Theme};
 use crate::tree::{self, Node};
-
-// 色はここにまとめておく（M4 の「色を決める」）
-const BG: u32 = 0x1e1e1e;
-const SIDEBAR_BG: u32 = 0x181818;
-const BORDER: u32 = 0x333333;
-const TEXT: u32 = 0xd4d4d4;
-const STRONG: u32 = 0xf5f5f5;
-const MUTED: u32 = 0x8a8a8a;
-const ACCENT: u32 = 0x7aa2f7;
-const HOVER_BG: u32 = 0x262626;
-const SELECTED_BG: u32 = 0x2f3440;
-const CODE_BG: u32 = 0x262626;
-const CODE_TEXT: u32 = 0xe6c07b;
 
 // コードブロックの文字の形（等幅のフォント）。OSごとに入っているものが違うので分ける
 #[cfg(target_os = "windows")]
@@ -43,7 +31,10 @@ const ZOOM_MIN: f32 = 0.7;
 const ZOOM_MAX: f32 = 2.0;
 
 // キーで呼べる操作（アクション）。どのキーで呼ぶかは bind_keys で決める
-actions!(viewer, [ZoomIn, ZoomOut, ZoomReset, GoBack, Reload]);
+actions!(
+    viewer,
+    [ZoomIn, ZoomOut, ZoomReset, GoBack, Reload, ToggleThemes]
+);
 
 /// キーと操作を結びつける。secondary は Mac なら cmd、Windows なら ctrl
 pub fn bind_keys(cx: &mut App) {
@@ -54,6 +45,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-0", ZoomReset, None),
         KeyBinding::new("secondary-[", GoBack, None),
         KeyBinding::new("secondary-r", Reload, None),
+        KeyBinding::new("secondary-t", ToggleThemes, None),
     ]);
 }
 
@@ -74,6 +66,10 @@ pub struct Viewer {
     history: Vec<PathBuf>,
     /// 文字の大きさの倍率。1.0 がふつう
     zoom: f32,
+    /// 画面の色の組み合わせ
+    theme: &'static Theme,
+    /// テーマの一覧を開いているか
+    themes_open: bool,
     /// キー操作を受け取るための印。これが当たっている要素にキーが届く
     pub focus_handle: FocusHandle,
 }
@@ -82,6 +78,7 @@ impl Viewer {
     pub fn new(
         root: Option<PathBuf>,
         zoom: f32,
+        theme: &'static Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -105,6 +102,8 @@ impl Viewer {
             open_count: 0,
             history: Vec::new(),
             zoom: zoom.clamp(ZOOM_MIN, ZOOM_MAX),
+            theme,
+            themes_open: false,
             focus_handle: cx.focus_handle(),
         };
         if let Some(root) = root {
@@ -238,6 +237,14 @@ impl Viewer {
         }
     }
 
+    /// テーマを変えて、設定ファイルに覚えておく
+    fn set_theme(&mut self, theme: &'static Theme) {
+        if theme.id != self.theme.id {
+            self.theme = theme;
+            Config::update(|config| config.theme = Some(theme.id.to_string()));
+        }
+    }
+
     /// リンクの飛び先を、ツリーの中のファイルから探す。見つからなければ None
     /// - `[[ページ名]]`：どのフォルダにあっても、名前が合えば見つける
     /// - `[[フォルダ/ページ名]]`：パスの後ろが合うものを見つける
@@ -286,9 +293,9 @@ impl Viewer {
             .flex_none()
             .flex()
             .flex_col()
-            .bg(rgb(SIDEBAR_BG))
+            .bg(rgb(self.theme.sidebar_bg))
             .border_r_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(self.theme.border))
             // 上：開いているフォルダの名前と、文字の大きさのボタンと、変えるボタン
             .child(
                 div()
@@ -298,35 +305,106 @@ impl Viewer {
                     .px_3()
                     .py_2()
                     .border_b_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(self.theme.border))
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(STRONG))
+                            .text_color(rgb(self.theme.strong))
                             .child(folder_name),
                     )
-                    .child(small_button("zoom-out", "A−").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.set_zoom(this.zoom - 0.1);
-                            cx.notify();
-                        },
-                    )))
                     .child(
-                        small_button("zoom-in", "A+").on_click(cx.listener(|this, _, _, cx| {
-                            this.set_zoom(this.zoom + 0.1);
-                            cx.notify();
-                        })),
+                        small_button("zoom-out", "A−", self.theme).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.set_zoom(this.zoom - 0.1);
+                                cx.notify();
+                            },
+                        )),
                     )
                     .child(
-                        small_button("change-folder", "変える")
+                        small_button("zoom-in", "A+", self.theme).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.set_zoom(this.zoom + 0.1);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        small_button("change-folder", "変える", self.theme)
                             .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
                     ),
             )
             // 下：ツリー
             .child(self.render_tree(cx))
+            // いちばん下：テーマ
+            .child(self.render_themes(cx))
+    }
+
+    /// 今のテーマの名前。押すと、その上に一覧が開く。
+    /// 選んでも一覧は閉じないので、見比べながら選べる
+    fn render_themes(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let list = THEMES.iter().map(|theme| {
+            let is_current = theme.id == self.theme.id;
+            div()
+                .id(theme.id)
+                .flex()
+                .items_center()
+                .gap_2()
+                .mx_1()
+                .px_2()
+                .py(rems(0.2))
+                .rounded_md()
+                .cursor_pointer()
+                .when(is_current, |d| {
+                    d.bg(rgb(self.theme.selected_bg))
+                        .text_color(rgb(self.theme.strong))
+                })
+                .hover(|s| s.bg(rgb(self.theme.hover_bg)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_theme(theme);
+                    cx.notify();
+                }))
+                .child(swatch(theme))
+                .child(theme.name)
+        });
+
+        div()
+            .flex_none()
+            .border_t_1()
+            .border_color(rgb(self.theme.border))
+            .text_sm()
+            .when(self.themes_open, |d| {
+                d.child(
+                    div()
+                        .id("theme-list")
+                        // 小さいウィンドウや大きい文字でも、ツリーを全部は隠さない
+                        .max_h(rems(18.))
+                        .overflow_y_scroll()
+                        .py_1()
+                        .children(list),
+                )
+            })
+            .child(
+                div()
+                    .id("themes")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .cursor_pointer()
+                    .text_color(rgb(self.theme.muted))
+                    .hover(|s| s.bg(rgb(self.theme.hover_bg)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.themes_open = !this.themes_open;
+                        cx.notify();
+                    }))
+                    .child(swatch(self.theme))
+                    .child(div().flex_1().child(self.theme.name))
+                    .child(if self.themes_open { "▾" } else { "▴" }),
+            )
     }
 
     fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -361,11 +439,16 @@ impl Viewer {
                     .py(rems(0.2))
                     .rounded_md()
                     .cursor_pointer()
-                    .text_color(rgb(if is_folder { MUTED } else { TEXT }))
+                    .text_color(rgb(if is_folder {
+                        self.theme.muted
+                    } else {
+                        self.theme.text
+                    }))
                     .when(is_selected, |d| {
-                        d.bg(rgb(SELECTED_BG)).text_color(rgb(STRONG))
+                        d.bg(rgb(self.theme.selected_bg))
+                            .text_color(rgb(self.theme.strong))
                     })
-                    .hover(|s| s.bg(rgb(HOVER_BG)))
+                    .hover(|s| s.bg(rgb(self.theme.hover_bg)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if is_folder {
                             this.toggle(path.clone());
@@ -411,12 +494,12 @@ impl Viewer {
                 div()
                     .text_xl()
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(STRONG))
+                    .text_color(rgb(self.theme.strong))
                     .child("Markdownビューワー"),
             )
             .child(
                 div()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(self.theme.muted))
                     .child("読みたいMarkdownのフォルダを選んでください。次からは自動で開きます"),
             )
             .child(
@@ -425,8 +508,8 @@ impl Viewer {
                     .px_4()
                     .py_2()
                     .rounded_md()
-                    .bg(rgb(ACCENT))
-                    .text_color(rgb(BG))
+                    .bg(rgb(self.theme.accent))
+                    .text_color(rgb(self.theme.bg))
                     .font_weight(FontWeight::SEMIBOLD)
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.85))
@@ -456,17 +539,14 @@ impl Viewer {
             .py_6()
             // 「戻る」ボタン。戻れるファイルがあるときだけ出す
             .when(!self.history.is_empty(), |c| {
-                c.child(
-                    div()
-                        .flex()
-                        .pb_2()
-                        .child(small_button("back", "← 戻る").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.go_back();
-                                cx.notify();
-                            },
-                        ))),
-                )
+                c.child(div().flex().pb_2().child(
+                    small_button("back", "← 戻る", self.theme).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.go_back();
+                            cx.notify();
+                        },
+                    )),
+                ))
             });
 
         let column = match (&title, &self.document) {
@@ -477,12 +557,16 @@ impl Viewer {
                         div()
                             .text_2xl()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(STRONG))
+                            .text_color(rgb(self.theme.heading))
                             .pb_2()
                             .child(title.clone()),
                     )
                 })
-                .child(render_labels(&doc.frontmatter, count_tasks(doc)))
+                .child(render_labels(
+                    &doc.frontmatter,
+                    count_tasks(doc),
+                    self.theme,
+                ))
                 .children(
                     doc.blocks
                         .iter()
@@ -492,12 +576,14 @@ impl Viewer {
                     div()
                         .pt_8()
                         .text_xs()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(self.theme.muted))
                         .child(self.relative_path()),
                 ),
-            (_, Some(Err(message))) => column.text_color(rgb(MUTED)).child(message.clone()),
+            (_, Some(Err(message))) => column
+                .text_color(rgb(self.theme.muted))
+                .child(message.clone()),
             _ => column
-                .text_color(rgb(MUTED))
+                .text_color(rgb(self.theme.muted))
                 .child("左の一覧からファイルを選んでください"),
         };
 
@@ -517,7 +603,7 @@ impl Viewer {
         match block {
             Block::Heading { level, text } => {
                 let d = div()
-                    .text_color(rgb(STRONG))
+                    .text_color(rgb(self.theme.heading))
                     .child(self.rich_text(text, ctx));
                 match level {
                     1 => d.text_2xl().font_weight(FontWeight::BOLD).pt_6().pb_2(),
@@ -528,7 +614,7 @@ impl Viewer {
                         .pb_1()
                         .mb_2()
                         .border_b_1()
-                        .border_color(rgb(BORDER)),
+                        .border_color(rgb(self.theme.border)),
                     _ => d.text_lg().font_weight(FontWeight::SEMIBOLD).pt_4().pb_1(),
                 }
                 .into_any_element()
@@ -562,14 +648,18 @@ impl Viewer {
                         div()
                             .flex_none()
                             .min_w(rems(0.9))
-                            .text_color(rgb(if done { ACCENT } else { MUTED }))
+                            .text_color(rgb(if done {
+                                self.theme.accent
+                            } else {
+                                self.theme.muted
+                            }))
                             .child(mark),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.))
-                            .when(done, |d| d.text_color(rgb(MUTED)).line_through())
+                            .when(done, |d| d.text_color(rgb(self.theme.muted)).line_through())
                             .child(self.rich_text(text, ctx)),
                     )
                     .into_any_element()
@@ -578,25 +668,34 @@ impl Viewer {
                 .my_2()
                 .pl_3()
                 .border_l_2()
-                .border_color(rgb(MUTED))
-                .text_color(rgb(MUTED))
+                .border_color(rgb(self.theme.muted))
+                .text_color(rgb(self.theme.muted))
                 .children(
                     lines
                         .iter()
                         .map(|line| div().child(self.rich_text(line, ctx))),
                 )
                 .into_any_element(),
-            Block::Rule => div().my_4().h(px(1.)).bg(rgb(BORDER)).into_any_element(),
+            Block::Rule => div()
+                .my_4()
+                .h(px(1.))
+                .bg(rgb(self.theme.border))
+                .into_any_element(),
             Block::Code { lang, lines } => div()
                 .my_2()
                 .p_3()
                 .rounded_md()
-                .bg(rgb(CODE_BG))
+                .bg(rgb(self.theme.code_bg))
                 .font_family(CODE_FONT)
                 .text_sm()
                 .line_height(relative(1.5))
                 .when(!lang.is_empty(), |d| {
-                    d.child(div().text_xs().text_color(rgb(MUTED)).child(lang.clone()))
+                    d.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(self.theme.muted))
+                            .child(lang.clone()),
+                    )
                 })
                 .children(lines.iter().map(|line| {
                     // 空行は高さが0になって詰まるので、空白を1つ入れて残す
@@ -607,16 +706,19 @@ impl Viewer {
             Block::Table(rows) => div()
                 .my_2()
                 .border_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(self.theme.border))
                 .rounded_md()
                 .text_sm()
                 .children(rows.iter().enumerate().map(|(i, row)| {
                     div()
                         .flex()
                         .when(i == 0, |d| {
-                            d.bg(rgb(CODE_BG)).font_weight(FontWeight::SEMIBOLD)
+                            d.bg(rgb(self.theme.code_bg))
+                                .font_weight(FontWeight::SEMIBOLD)
                         })
-                        .when(i > 0, |d| d.border_t_1().border_color(rgb(BORDER)))
+                        .when(i > 0, |d| {
+                            d.border_t_1().border_color(rgb(self.theme.border))
+                        })
                         .children(row.iter().map(|cell| {
                             div()
                                 .flex_1()
@@ -644,12 +746,12 @@ impl Viewer {
             let style = match kind {
                 Inline::Bold => HighlightStyle {
                     font_weight: Some(FontWeight::BOLD),
-                    color: Some(color(STRONG)),
+                    color: Some(color(self.theme.strong)),
                     ..Default::default()
                 },
                 Inline::Code => HighlightStyle {
-                    color: Some(color(CODE_TEXT)),
-                    background_color: Some(color(CODE_BG)),
+                    color: Some(color(self.theme.code_text)),
+                    background_color: Some(color(self.theme.code_bg)),
                     ..Default::default()
                 },
                 Inline::Link(target) => match self.resolve(&target) {
@@ -657,13 +759,13 @@ impl Viewer {
                         link_ranges.push(range.clone());
                         link_targets.push(path);
                         HighlightStyle {
-                            color: Some(color(ACCENT)),
+                            color: Some(color(self.theme.accent)),
                             ..Default::default()
                         }
                     }
                     // 飛び先が見つからないリンク（URLを含む）は、色を薄くして区別する
                     None => HighlightStyle {
-                        color: Some(color(MUTED)),
+                        color: Some(color(self.theme.muted)),
                         ..Default::default()
                     },
                 },
@@ -699,8 +801,8 @@ impl Render for Viewer {
 
         let base = div()
             .size_full()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
+            .bg(rgb(self.theme.bg))
+            .text_color(rgb(self.theme.text))
             // キー操作を受け取る
             .track_focus(&self.focus_handle)
             .on_mouse_down(
@@ -721,6 +823,10 @@ impl Render for Viewer {
             }))
             .on_action(cx.listener(|this, _: &Reload, _, cx| {
                 this.reload();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleThemes, _, cx| {
+                this.themes_open = !this.themes_open;
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| {
@@ -753,17 +859,34 @@ impl RenderCtx {
     }
 }
 
+/// テーマの見本。背景・見出し・リンク・コードの色を並べる
+fn swatch(theme: &Theme) -> impl IntoElement + use<> {
+    div()
+        .flex_none()
+        .flex()
+        .gap(px(2.))
+        .p(px(3.))
+        .rounded_sm()
+        .border_1()
+        .border_color(rgb(theme.muted))
+        .bg(rgb(theme.bg))
+        .children(
+            [theme.heading, theme.accent, theme.code_text]
+                .map(|color| div().size(px(6.)).rounded_full().bg(rgb(color))),
+        )
+}
+
 /// 小さな文字のボタン
-fn small_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+fn small_button(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex_none()
         .px_2()
         .rounded_md()
         .text_xs()
-        .text_color(rgb(MUTED))
+        .text_color(rgb(theme.muted))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(HOVER_BG)).text_color(rgb(STRONG)))
+        .hover(|s| s.bg(rgb(theme.hover_bg)).text_color(rgb(theme.strong)))
         .child(label)
 }
 
@@ -791,7 +914,11 @@ fn count_tasks(doc: &Document) -> (usize, usize) {
 }
 
 /// frontmatter とタスクの数を、本文の上に小さなラベルで並べる（M4）
-fn render_labels(items: &[(String, String)], (done, total): (usize, usize)) -> impl IntoElement {
+fn render_labels(
+    items: &[(String, String)],
+    (done, total): (usize, usize),
+    theme: &Theme,
+) -> impl IntoElement + use<> {
     let mut labels: Vec<String> = items
         .iter()
         .map(|(key, value)| format!("{key}: {value}"))
@@ -809,9 +936,9 @@ fn render_labels(items: &[(String, String)], (done, total): (usize, usize)) -> i
             div()
                 .px_2()
                 .rounded_md()
-                .bg(rgb(CODE_BG))
+                .bg(rgb(theme.code_bg))
                 .text_xs()
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme.muted))
                 .child(label)
         }))
 }
