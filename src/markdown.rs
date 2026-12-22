@@ -34,7 +34,7 @@ pub enum Block {
 }
 
 /// リストの頭の印
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum Marker {
     Bullet,
     Number(String),

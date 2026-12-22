@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use chrono::{Local, NaiveDate};
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Div,
     FocusHandle, FontWeight, HighlightStyle, InteractiveElement, InteractiveText, IntoElement,
@@ -24,6 +25,7 @@ use crate::config::Config;
 
 use crate::markdown::{self, Block, Document, Inline, Marker};
 use crate::minimap::Geometry;
+use crate::projects::{self, Deadline, Project, days_ago, days_left};
 use crate::selection::{Piece, Position, Selection, word_at};
 use crate::theme::{THEMES, Theme};
 use crate::tree::{self, Node};
@@ -41,6 +43,9 @@ const ZOOM_MAX: f32 = 2.0;
 /// 本文の列の幅の上限（rem）
 const COLUMN_WIDTH: f32 = 48.;
 
+/// プロジェクトの一覧の幅の上限（rem）
+const PROJECTS_WIDTH: f32 = 56.;
+
 // キーで呼べる操作（アクション）。どのキーで呼ぶかは bind_keys で決める
 actions!(
     viewer,
@@ -49,6 +54,7 @@ actions!(
         ZoomOut,
         ZoomReset,
         GoBack,
+        ShowProjects,
         Reload,
         ToggleThemes,
         ToggleMinimap,
@@ -65,6 +71,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary--", ZoomOut, None),
         KeyBinding::new("secondary-0", ZoomReset, None),
         KeyBinding::new("secondary-[", GoBack, None),
+        KeyBinding::new("secondary-1", ShowProjects, None),
         KeyBinding::new("secondary-r", Reload, None),
         KeyBinding::new("secondary-t", ToggleThemes, None),
         KeyBinding::new("secondary-c", Copy, None),
@@ -73,6 +80,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-m", ToggleMinimap, None),
     ]);
 }
+
+/// 右側に出すもの。「戻る」のために覚えておく
+enum Page {
+    Projects,
+    File(PathBuf),
+}
+
+/// プロジェクト1つにつき、「次にやること」などを何個まで出すか
+const ITEMS_SHOWN: usize = 3;
 
 pub struct Viewer {
     /// 開いているフォルダ。まだ選んでいなければ None
@@ -87,8 +103,10 @@ pub struct Viewer {
     document: Option<Result<Document, String>>,
     /// ファイルを開いた回数。右の枠の名札に使って、開くたびにスクロールを先頭に戻す
     open_count: usize,
-    /// これまでに開いたファイル。「戻る」で1つずつ戻る
-    history: Vec<PathBuf>,
+    /// プロジェクトの一覧。出しているあいだだけ入っている（そのとき selected は None）
+    projects: Option<Vec<Project>>,
+    /// これまでに開いたもの。「戻る」で1つずつ戻る
+    history: Vec<Page>,
     /// 文字の大きさの倍率。1.0 がふつう
     zoom: f32,
     /// 画面の色の組み合わせ
@@ -141,6 +159,7 @@ impl Viewer {
             expanded: HashSet::new(),
             selected: None,
             document: None,
+            projects: None,
             open_count: 0,
             history: Vec::new(),
             zoom: zoom.clamp(ZOOM_MIN, ZOOM_MAX),
@@ -170,11 +189,14 @@ impl Viewer {
         self.selected = None;
         self.document = None;
         self.history.clear();
-        // まずホームを開いておく（あれば）
+        self.projects = None;
+        // まずホームを開いておく。なければ、プロジェクトの一覧（あれば）
         let home = root.join("ホーム.md");
         self.root = Some(root);
         if home.exists() {
             self.select(home);
+        } else if !projects::load(&self.files).is_empty() {
+            self.show_projects();
         }
     }
 
@@ -186,6 +208,9 @@ impl Viewer {
         };
         self.tree = tree::load(&root);
         self.files = tree::all_files(&self.tree);
+        if self.projects.is_some() {
+            self.projects = Some(projects::load(&self.files));
+        }
         // 消えたフォルダは、開いている印も外す
         self.expanded.retain(|dir| dir.is_dir());
         if let Some(path) = &self.selected {
@@ -240,6 +265,7 @@ impl Viewer {
                 .map_err(|e| format!("読めませんでした：{e}")),
         );
         self.selected = Some(path);
+        self.projects = None;
         self.open_count += 1;
         self.scroll = ScrollHandle::new();
         self.selection = None;
@@ -251,19 +277,49 @@ impl Viewer {
         if self.selected.as_ref() == Some(&path) {
             return;
         }
-        if let Some(current) = self.selected.take() {
-            self.history.push(current);
-        }
+        self.remember();
         self.reveal(&path);
         self.select(path);
     }
 
-    /// 1つ前に開いていたファイルに戻る
-    fn go_back(&mut self) {
-        if let Some(path) = self.history.pop() {
-            self.reveal(&path);
-            self.select(path);
+    /// 今出しているものを、「戻る」のために覚えておく
+    fn remember(&mut self) {
+        if self.projects.is_some() {
+            self.history.push(Page::Projects);
+        } else if let Some(path) = self.selected.take() {
+            self.history.push(Page::File(path));
         }
+    }
+
+    /// 1つ前に出していたものに戻る
+    fn go_back(&mut self) {
+        match self.history.pop() {
+            Some(Page::File(path)) => {
+                self.reveal(&path);
+                self.select(path);
+            }
+            Some(Page::Projects) => self.show_projects(),
+            None => {}
+        }
+    }
+
+    /// プロジェクトの一覧を開く
+    fn open_projects(&mut self) {
+        if self.projects.is_none() {
+            self.remember();
+            self.show_projects();
+        }
+    }
+
+    /// 右側を、プロジェクトの一覧に切り替える
+    fn show_projects(&mut self) {
+        self.projects = Some(projects::load(&self.files));
+        self.selected = None;
+        self.document = None;
+        self.open_count += 1;
+        self.scroll = ScrollHandle::new();
+        self.selection = None;
+        self.selecting = None;
     }
 
     /// ツリーで、そのファイルが見えるように、上のフォルダを全部開く
@@ -402,6 +458,7 @@ impl Viewer {
                             .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
                     ),
             )
+            .child(self.render_projects_link(cx))
             // 下：ツリー
             .child(self.render_tree(cx))
             // いちばん下：テーマ
@@ -470,6 +527,137 @@ impl Viewer {
                     .child(swatch(self.theme))
                     .child(div().flex_1().child(self.theme.name))
                     .child(if self.themes_open { "▾" } else { "▴" }),
+            )
+    }
+
+    /// 左の一覧の上に置く、プロジェクトの一覧への入口
+    fn render_projects_link(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("projects")
+            .mx_1()
+            .mt_2()
+            .px_2()
+            .py(rems(0.2))
+            .rounded_md()
+            .text_sm()
+            .cursor_pointer()
+            .when(self.projects.is_some(), |d| {
+                d.bg(rgb(self.theme.selected_bg))
+                    .text_color(rgb(self.theme.strong))
+            })
+            .hover(|s| s.bg(rgb(self.theme.hover_bg)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_projects();
+                cx.notify();
+            }))
+            .child("プロジェクト一覧")
+    }
+
+    /// プロジェクトの一覧。進行中のものは詳しく、ほかは1行ずつ出す
+    fn render_projects(
+        &self,
+        projects: &[Project],
+        back: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let today = Local::now().date_naive();
+        let (active, others): (Vec<&Project>, Vec<&Project>) =
+            projects.iter().partition(|p| p.is_active());
+        let theme = self.theme;
+
+        div()
+            .id(("projects-page", self.open_count))
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .line_height(relative(1.6))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(rems(PROJECTS_WIDTH))
+                    .px_8()
+                    .py_6()
+                    // flex_col で縦に並べると、折り返した行のぶんの高さが足りなくなるので、ただ積む
+                    .children(back.map(|back| div().flex().pb_2().child(back)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap_3()
+                            .pb_1()
+                            .child(
+                                div()
+                                    .text_2xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(theme.heading))
+                                    .child("プロジェクト"),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(theme.muted))
+                                    .child(format!("進行中 {}", active.len())),
+                            ),
+                    )
+                    .when(projects.is_empty(), |d| {
+                        d.child(
+                            div().text_color(rgb(theme.muted)).child(
+                                "「種類: プロジェクト」と書いた 概要.md が見つかりませんでした",
+                            ),
+                        )
+                    })
+                    .children(active.into_iter().enumerate().map(|(i, project)| {
+                        let path = project.path.clone();
+                        project_card(i, project, today, theme).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.open(path.clone());
+                                cx.notify();
+                            },
+                        ))
+                    }))
+                    .when(!others.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .pt_6()
+                                .pb_1()
+                                .text_sm()
+                                .text_color(rgb(theme.muted))
+                                .child("進行中ではないもの"),
+                        )
+                    })
+                    .child(
+                        div().children(others.into_iter().enumerate().map(|(i, project)| {
+                            let path = project.path.clone();
+                            let status = match project.status_note.as_str() {
+                                "" => project.status.clone(),
+                                note => format!("{}（{note}）", project.status),
+                            };
+                            div()
+                                .id(("other-project", i))
+                                .flex()
+                                .gap_3()
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .text_sm()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(theme.hover_bg)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open(path.clone());
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .child(project.name.clone()),
+                                )
+                                .child(div().flex_none().text_color(rgb(theme.muted)).child(status))
+                        })),
+                    ),
             )
     }
 
@@ -584,7 +772,7 @@ impl Viewer {
             )
     }
 
-    fn render_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
         // リンクをクリックしたときに、この Viewer を呼び出すための控え
         let ctx = RenderCtx {
             viewer: cx.entity().downgrade(),
@@ -604,6 +792,10 @@ impl Viewer {
                 .into_any_element()
         });
 
+        if let Some(projects) = &self.projects {
+            return self.render_projects(projects, back, cx).into_any_element();
+        }
+
         div()
             .id(("content", self.open_count))
             .flex_1()
@@ -622,6 +814,7 @@ impl Viewer {
             )
             .line_height(relative(1.6))
             .child(self.render_column(back, &ctx))
+            .into_any_element()
     }
 
     /// 本文の列。ミニマップでも同じものを縮めて使う
@@ -1305,6 +1498,10 @@ impl Render for Viewer {
                 this.set_minimap_open(!this.minimap_open);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &ShowProjects, _, cx| {
+                this.open_projects();
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| {
                 this.go_back();
                 cx.notify();
@@ -1367,6 +1564,155 @@ fn swatch(theme: &Theme) -> impl IntoElement + use<> {
             [theme.heading, theme.accent, theme.code_text]
                 .map(|color| div().size(px(6.)).rounded_full().bg(rgb(color))),
         )
+}
+
+/// 進行中のプロジェクト1つ分の枠。押したときの動きは、呼ぶ側でつける
+fn project_card(
+    index: usize,
+    project: &Project,
+    today: NaiveDate,
+    theme: &'static Theme,
+) -> gpui::Stateful<Div> {
+    let (deadline, is_near) = match &project.deadline {
+        Deadline::Date(date) => {
+            let (left, is_near) = days_left(*date, today);
+            (format!("{}（{left}）", date.format("%-m/%-d")), is_near)
+        }
+        Deadline::Text(text) if text.is_empty() => ("未定".to_string(), false),
+        Deadline::Text(text) => (text.clone(), false),
+    };
+    let (done, total) = project.milestones;
+
+    div()
+        .id(("project", index))
+        .w_full()
+        .mt_3()
+        .px_4()
+        .py_3()
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(theme.border))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(theme.hover_bg)))
+        // 1行目：名前と、最後に変えた日
+        .child(
+            div()
+                .flex()
+                .items_baseline()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme.strong))
+                        .child(project.name.clone()),
+                )
+                .children(project.updated.map(|date| {
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(rgb(theme.muted))
+                        .child(days_ago(date, today))
+                })),
+        )
+        // 2行目：期限と、マイルストーンの進み
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_4()
+                .pt_1()
+                .text_xs()
+                .text_color(rgb(theme.muted))
+                .child(
+                    div()
+                        .when(is_near, |d| {
+                            d.text_color(rgb(theme.heading))
+                                .font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .child(format!("期限 {deadline}")),
+                )
+                .when(total > 0, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(rems(6.))
+                                    .h(px(4.))
+                                    .rounded_full()
+                                    .bg(rgb(theme.selected_bg))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(done as f32 / total as f32))
+                                            .rounded_full()
+                                            .bg(rgb(theme.accent)),
+                                    ),
+                            )
+                            .child(format!("{done}/{total}")),
+                    )
+                }),
+        )
+        // 下：残っているマイルストーンと、まだ決めていないこと
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .justify_between()
+                .pt_2()
+                .child(project_items("残っていること", &project.next, theme))
+                .child(project_items(
+                    "まだ決めていないこと",
+                    &project.undecided,
+                    theme,
+                )),
+        )
+}
+
+/// 見出しと、その下の短い一覧。多いときは「ほか○件」にまとめる
+fn project_items(title: &'static str, items: &[String], theme: &'static Theme) -> Div {
+    let rest = items.len().saturating_sub(ITEMS_SHOWN);
+    // 片方が空でも、左右の位置がそろうように、幅は半分ずつ取っておく
+    let column = div().w(relative(0.48)).flex_none().text_sm();
+    if items.is_empty() {
+        return column;
+    }
+    column
+        .child(div().text_xs().text_color(rgb(theme.muted)).child(title))
+        .children(items.iter().take(ITEMS_SHOWN).map(|item| {
+            div()
+                .relative()
+                .w_full()
+                .pl_4()
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .text_color(rgb(theme.muted))
+                        .child("・"),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .line_clamp(2)
+                        .text_ellipsis()
+                        .child(item.clone()),
+                )
+        }))
+        .when(rest > 0, |d| {
+            d.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(theme.muted))
+                    .child(format!("ほか{rest}件")),
+            )
+        })
 }
 
 /// 小さな文字のボタン
