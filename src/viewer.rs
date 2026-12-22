@@ -5,18 +5,22 @@ use std::{
     collections::HashSet,
     fs::read_to_string,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use gpui::{
-    AnyElement, App, Context, FocusHandle, FontWeight, HighlightStyle, InteractiveElement,
-    InteractiveText, IntoElement, KeyBinding, MouseButton, ParentElement, PathPromptOptions,
-    Render, Rgba, StatefulInteractiveElement, Styled, StyledText, WeakEntity, Window, actions, div,
-    prelude::FluentBuilder, px, relative, rems, rgb,
+    AnyElement, App, AvailableSpace, Bounds, ContentMask, Context, Div, FocusHandle, FontWeight,
+    HighlightStyle, InteractiveElement, InteractiveText, IntoElement, KeyBinding, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions, Pixels, Render, Rgba,
+    ScrollHandle, ScrollWheelEvent, StatefulInteractiveElement, Styled, StyledText, WeakEntity,
+    Window, actions, canvas, div, fill, point, prelude::FluentBuilder, px, relative, rems, rgb,
+    size,
 };
 
 use crate::config::Config;
 
 use crate::markdown::{self, Block, Document, Inline, Marker};
+use crate::minimap::Geometry;
 use crate::theme::{THEMES, Theme};
 use crate::tree::{self, Node};
 
@@ -30,10 +34,21 @@ const CODE_FONT: &str = "Menlo";
 const ZOOM_MIN: f32 = 0.7;
 const ZOOM_MAX: f32 = 2.0;
 
+/// 本文の列の幅の上限（rem）
+const COLUMN_WIDTH: f32 = 48.;
+
 // キーで呼べる操作（アクション）。どのキーで呼ぶかは bind_keys で決める
 actions!(
     viewer,
-    [ZoomIn, ZoomOut, ZoomReset, GoBack, Reload, ToggleThemes]
+    [
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        GoBack,
+        Reload,
+        ToggleThemes,
+        ToggleMinimap
+    ]
 );
 
 /// キーと操作を結びつける。secondary は Mac なら cmd、Windows なら ctrl
@@ -46,6 +61,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-[", GoBack, None),
         KeyBinding::new("secondary-r", Reload, None),
         KeyBinding::new("secondary-t", ToggleThemes, None),
+        // cmd-m は Mac の「しまう」なので、shift をつける
+        KeyBinding::new("secondary-shift-m", ToggleMinimap, None),
     ]);
 }
 
@@ -68,6 +85,14 @@ pub struct Viewer {
     zoom: f32,
     /// 画面の色の組み合わせ
     theme: &'static Theme,
+    /// 本文のスクロールの位置。ミニマップから読んだり動かしたりする
+    scroll: ScrollHandle,
+    /// ミニマップを開いているか
+    minimap_open: bool,
+    /// ミニマップの場所と大きさ。描くたびに更新して、押したときの計算に使う
+    minimap: Rc<Cell<(Bounds<Pixels>, Geometry)>>,
+    /// ミニマップの枠をつかんでいるとき、枠の上の端からつかんだ場所までの長さ
+    minimap_grab: Option<f32>,
     /// テーマの一覧を開いているか
     themes_open: bool,
     /// キー操作を受け取るための印。これが当たっている要素にキーが届く
@@ -79,6 +104,7 @@ impl Viewer {
         root: Option<PathBuf>,
         zoom: f32,
         theme: &'static Theme,
+        minimap_open: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -103,6 +129,10 @@ impl Viewer {
             history: Vec::new(),
             zoom: zoom.clamp(ZOOM_MIN, ZOOM_MAX),
             theme,
+            scroll: ScrollHandle::new(),
+            minimap_open,
+            minimap: Rc::default(),
+            minimap_grab: None,
             themes_open: false,
             focus_handle: cx.focus_handle(),
         };
@@ -185,6 +215,7 @@ impl Viewer {
         );
         self.selected = Some(path);
         self.open_count += 1;
+        self.scroll = ScrollHandle::new();
     }
 
     /// ファイルを開く。今開いているものは「戻る」のために覚えておく
@@ -235,6 +266,13 @@ impl Viewer {
             self.zoom = zoom;
             Config::update(|config| config.zoom = Some(zoom));
         }
+    }
+
+    /// ミニマップを開く・閉じる。設定ファイルに覚えておく
+    fn set_minimap_open(&mut self, open: bool) {
+        self.minimap_open = open;
+        self.minimap_grab = None;
+        Config::update(|config| config.minimap = Some(open));
     }
 
     /// テーマを変えて、設定ファイルに覚えておく
@@ -519,37 +557,51 @@ impl Viewer {
     }
 
     fn render_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // リンクをクリックしたときに、この Viewer を呼び出すための控え
+        let ctx = RenderCtx {
+            viewer: cx.entity().downgrade(),
+            next_id: Cell::new(0),
+            mini: false,
+        };
+        // 「戻る」ボタン。戻れるファイルがあるときだけ出す
+        let back = (!self.history.is_empty()).then(|| {
+            small_button("back", "← 戻る", self.theme)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.go_back();
+                    cx.notify();
+                }))
+                .into_any_element()
+        });
+
+        div()
+            .id(("content", self.open_count))
+            .flex_1()
+            // 中身の幅に引っぱられて枠が広がらないようにする（これがないと長い行が折り返さない）
+            .min_w(px(0.))
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .line_height(relative(1.6))
+            .child(self.render_column(back, &ctx))
+    }
+
+    /// 本文の列。ミニマップでも同じものを縮めて使う
+    fn render_column(&self, back: Option<AnyElement>, ctx: &RenderCtx) -> Div {
         let title = self
             .selected
             .as_ref()
             .and_then(|p| p.file_stem())
             .map(|s| s.to_string_lossy().into_owned());
 
-        // リンクをクリックしたときに、この Viewer を呼び出すための控え
-        let ctx = RenderCtx {
-            viewer: cx.entity().downgrade(),
-            next_id: Cell::new(0),
-        };
-
-        // 本文の列。幅に上限をつけて、広いウィンドウでも読みやすくする（M4）
+        // 幅に上限をつけて、広いウィンドウでも読みやすくする（M4）
         let column = div()
             .w_full()
-            .max_w(rems(48.))
+            .max_w(rems(COLUMN_WIDTH))
             .px_8()
             .py_6()
-            // 「戻る」ボタン。戻れるファイルがあるときだけ出す
-            .when(!self.history.is_empty(), |c| {
-                c.child(div().flex().pb_2().child(
-                    small_button("back", "← 戻る", self.theme).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.go_back();
-                            cx.notify();
-                        },
-                    )),
-                ))
-            });
+            .children(back.map(|back| div().flex().pb_2().child(back)));
 
-        let column = match (&title, &self.document) {
+        match (&title, &self.document) {
             (Some(title), Some(Ok(doc))) => column
                 // 本文の最初の見出しがファイル名と同じなら、名前は重ねて出さない
                 .when(!starts_with_title(doc, title), |c| {
@@ -567,11 +619,7 @@ impl Viewer {
                     count_tasks(doc),
                     self.theme,
                 ))
-                .children(
-                    doc.blocks
-                        .iter()
-                        .map(|block| self.render_block(block, &ctx)),
-                )
+                .children(doc.blocks.iter().map(|block| self.render_block(block, ctx)))
                 .child(
                     div()
                         .pt_8()
@@ -585,17 +633,140 @@ impl Viewer {
             _ => column
                 .text_color(rgb(self.theme.muted))
                 .child("左の一覧からファイルを選んでください"),
+        }
+    }
+
+    /// 右端のミニマップ。本文をそのまま小さく描いて、今見えている範囲に枠をつける
+    fn render_minimap(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ctx = RenderCtx {
+            viewer: cx.entity().downgrade(),
+            next_id: Cell::new(0),
+            mini: true,
         };
+        // 「戻る」ボタンの分の高さをそろえるために、押せない文字を置く
+        let back =
+            (!self.history.is_empty()).then(|| div().text_xs().child("← 戻る").into_any_element());
+        let column = self.render_column(back, &ctx);
+
+        let scroll = self.scroll.clone();
+        let shared = self.minimap.clone();
+        let slider_color = self.theme.accent;
+
+        let picture = canvas(
+            // 1. 縮めた本文の大きさを決めて、置く場所を計算する。
+            //    本文の枠は先に場所が決まっているので、ここで大きさを聞ける
+            move |bounds, window, cx| {
+                let rem = window.rem_size();
+                let page = scroll.bounds().size;
+                let real_width = page.width.min(rem * COLUMN_WIDTH).max(px(1.));
+                let small_rem = rem * (bounds.size.width / real_width);
+
+                let mut element = div()
+                    .w(bounds.size.width)
+                    .line_height(relative(1.6))
+                    .child(column)
+                    .into_any_element();
+                let space = size(
+                    AvailableSpace::Definite(bounds.size.width),
+                    AvailableSpace::MinContent,
+                );
+
+                let geometry = window.with_rem_size(Some(small_rem), |window| {
+                    let mini = element.layout_as_root(space, window, cx);
+                    let geometry = Geometry {
+                        page: page.height.into(),
+                        max_scroll: scroll.max_offset().height.into(),
+                        panel: bounds.size.height.into(),
+                        mini: mini.height.into(),
+                    };
+                    let shift = px(geometry.mini_scroll((-scroll.offset().y).into()));
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        element.prepaint_at(bounds.origin - point(px(0.), shift), window, cx);
+                    });
+                    geometry
+                });
+                // 押したときの計算で使うので、覚えておく
+                shared.set((bounds, geometry));
+                (element, small_rem, geometry, -scroll.offset().y)
+            },
+            // 2. 縮めた本文を描いて、その上に枠を描く
+            move |bounds, (mut element, small_rem, geometry, offset), window, cx| {
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    window.with_rem_size(Some(small_rem), |window| element.paint(window, cx));
+                    if geometry.max_scroll > 0. {
+                        let top = px(geometry.slider_top(offset.into()));
+                        let slider = Bounds::new(
+                            bounds.origin + point(px(0.), top),
+                            size(bounds.size.width, px(geometry.slider_height())),
+                        );
+                        window.paint_quad(fill(slider, color(slider_color).opacity(0.2)));
+                    }
+                });
+            },
+        )
+        .size_full();
 
         div()
-            .id(("content", self.open_count))
-            .flex_1()
-            // 中身の幅に引っぱられて枠が広がらないようにする（これがないと長い行が折り返さない）
-            .min_w(px(0.))
+            .w(rems(7.5))
             .h_full()
-            .overflow_y_scroll()
-            .line_height(relative(1.6))
-            .child(column)
+            .flex_none()
+            .flex()
+            .flex_col()
+            .border_l_1()
+            .border_color(rgb(self.theme.border))
+            .child(div().flex().justify_end().p_1().child(
+                small_button("close-minimap", "閉じる ▸", self.theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.set_minimap_open(false);
+                        cx.notify();
+                    },
+                )),
+            ))
+            .child(
+                div()
+                    .id("minimap")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            this.press_minimap(event.position.y);
+                            cx.notify();
+                        }),
+                    )
+                    // ミニマップの上でホイールを回しても、本文が動くようにする
+                    .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+                        let delta = event.delta.pixel_delta(window.line_height()).y;
+                        let max = this.scroll.max_offset().height;
+                        let y = (this.scroll.offset().y + delta).clamp(-max, px(0.));
+                        this.scroll.set_offset(point(px(0.), y));
+                        cx.notify();
+                    }))
+                    .child(picture),
+            )
+    }
+
+    /// ミニマップを押した。枠の外なら、まずそこへ移る。そのまま動かせるように、つかんだ場所を覚える
+    fn press_minimap(&mut self, y: Pixels) {
+        let (bounds, geometry) = self.minimap.get();
+        let y: f32 = (y - bounds.top()).into();
+        let mut scroll: f32 = (-self.scroll.offset().y).into();
+        let top = geometry.slider_top(scroll);
+        if y < top || y > top + geometry.slider_height() {
+            scroll = geometry.scroll_for_click(y, scroll);
+            self.scroll.set_offset(point(px(0.), px(-scroll)));
+        }
+        self.minimap_grab = Some(y - geometry.slider_top(scroll));
+    }
+
+    /// ミニマップの枠をつかんだまま動かした
+    fn drag_minimap(&mut self, y: Pixels) {
+        if let Some(grab) = self.minimap_grab {
+            let (bounds, geometry) = self.minimap.get();
+            let scroll = geometry.scroll_for_drag((y - bounds.top()).into(), grab);
+            self.scroll.set_offset(point(px(0.), px(-scroll)));
+        }
     }
 
     /// ブロック1つを、画面の部品にする（M3）
@@ -613,7 +784,7 @@ impl Viewer {
                         .pt_6()
                         .pb_1()
                         .mb_2()
-                        .border_b_1()
+                        .when(!ctx.mini, |d| d.border_b_1())
                         .border_color(rgb(self.theme.border)),
                     _ => d.text_lg().font_weight(FontWeight::SEMIBOLD).pt_4().pb_1(),
                 }
@@ -716,7 +887,7 @@ impl Viewer {
                             d.bg(rgb(self.theme.code_bg))
                                 .font_weight(FontWeight::SEMIBOLD)
                         })
-                        .when(i > 0, |d| {
+                        .when(i > 0 && !ctx.mini, |d| {
                             d.border_t_1().border_color(rgb(self.theme.border))
                         })
                         .children(row.iter().map(|cell| {
@@ -774,7 +945,7 @@ impl Viewer {
         }
 
         let styled = StyledText::new(text).with_highlights(highlights);
-        if link_ranges.is_empty() {
+        if link_ranges.is_empty() || ctx.mini {
             return styled.into_any_element();
         }
 
@@ -801,6 +972,7 @@ impl Render for Viewer {
 
         let base = div()
             .size_full()
+            .relative()
             .bg(rgb(self.theme.bg))
             .text_color(rgb(self.theme.text))
             // キー操作を受け取る
@@ -829,6 +1001,27 @@ impl Render for Viewer {
                 this.themes_open = !this.themes_open;
                 cx.notify();
             }))
+            // ミニマップをつかんだまま、外にはみ出しても動かせるように、画面全体で受け取る
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.minimap_grab.is_none() {
+                    return;
+                }
+                if event.dragging() {
+                    this.drag_minimap(event.position.y);
+                } else {
+                    // ウィンドウの外でボタンを離したとき
+                    this.minimap_grab = None;
+                }
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.minimap_grab = None),
+            )
+            .on_action(cx.listener(|this, _: &ToggleMinimap, _, cx| {
+                this.set_minimap_open(!this.minimap_open);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| {
                 this.go_back();
                 cx.notify();
@@ -837,14 +1030,31 @@ impl Render for Viewer {
         if self.root.is_none() {
             return base.child(self.render_welcome(cx));
         }
+        let has_page = matches!(self.document, Some(Ok(_)));
         base.flex()
             .child(self.render_sidebar(cx))
             .child(self.render_content(cx))
+            .when(has_page && self.minimap_open, |d| {
+                d.child(self.render_minimap(cx))
+            })
+            // 閉じているときは、右上に開くボタンだけを出す
+            .when(has_page && !self.minimap_open, |d| {
+                d.child(div().absolute().top_1().right_1().child(
+                    small_button("open-minimap", "◂ ミニマップ", self.theme).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.set_minimap_open(true);
+                            cx.notify();
+                        },
+                    )),
+                ))
+            })
     }
 }
 
 /// 本文を描くあいだだけ使う道具
 struct RenderCtx {
+    /// ミニマップ用か。リンクは押せなくし、細い線は省く（1pxの線は縮まず、位置がずれるため）
+    mini: bool,
     /// リンクをクリックしたときに呼び出す Viewer
     viewer: WeakEntity<Viewer>,
     /// クリックできる文字の名札の番号

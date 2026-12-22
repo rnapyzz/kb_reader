@@ -7,6 +7,7 @@
 
 mod config;
 mod markdown;
+mod minimap;
 mod theme;
 mod tree;
 mod viewer;
@@ -35,6 +36,7 @@ fn main() {
     let root = initial_root();
     let config = Config::load();
     let zoom = config.zoom.unwrap_or(1.0);
+    let minimap_open = config.minimap.unwrap_or(true);
     let theme = theme::find(config.theme.as_deref());
 
     Application::new().run(move |cx: &mut App| {
@@ -54,7 +56,7 @@ fn main() {
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
-            let view = cx.new(|cx| Viewer::new(root, zoom, theme, window, cx));
+            let view = cx.new(|cx| Viewer::new(root, zoom, theme, minimap_open, window, cx));
             // 開いたらすぐキー操作を受け取れるようにする
             view.read(cx).focus_handle.focus(window);
             view

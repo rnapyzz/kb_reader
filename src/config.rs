@@ -1,4 +1,4 @@
-//! 設定ファイル。開くフォルダの場所、文字の大きさ、テーマを覚えておく。
+//! 設定ファイル。開くフォルダの場所、文字の大きさ、テーマ、ミニマップを開いているかを覚えておく。
 //! 置き場所は OS の決まった場所（Mac なら ~/Library/Application Support/manager-app/config.toml）
 
 use std::{fs, path::PathBuf};
@@ -13,6 +13,8 @@ pub struct Config {
     pub zoom: Option<f32>,
     /// 画面の色の組み合わせの名前（theme.rs の id）
     pub theme: Option<String>,
+    /// ミニマップを開いているか
+    pub minimap: Option<bool>,
 }
 
 /// 設定ファイルの場所
