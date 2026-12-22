@@ -4,12 +4,14 @@
 use std::ops::Range;
 
 /// 読んだ結果。frontmatter と本文のブロックに分かれる
+#[derive(PartialEq)]
 pub struct Document {
     pub frontmatter: Vec<(String, String)>,
     pub blocks: Vec<Block>,
 }
 
 /// 本文の1かたまり
+#[derive(PartialEq)]
 pub enum Block {
     /// 見出し。level は `#` の数
     Heading { level: usize, text: String },
@@ -32,6 +34,7 @@ pub enum Block {
 }
 
 /// リストの頭の印
+#[derive(PartialEq)]
 pub enum Marker {
     Bullet,
     Number(String),

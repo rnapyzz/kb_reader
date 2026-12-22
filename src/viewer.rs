@@ -1,26 +1,30 @@
 //! ビューワーの画面。左にツリー、右に選んだファイルの本文を出す
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    cmp::Ordering,
     collections::HashSet,
     fs::read_to_string,
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, ContentMask, Context, Div, FocusHandle, FontWeight,
-    HighlightStyle, InteractiveElement, InteractiveText, IntoElement, KeyBinding, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions, Pixels, Render, Rgba,
-    ScrollHandle, ScrollWheelEvent, StatefulInteractiveElement, Styled, StyledText, WeakEntity,
-    Window, actions, canvas, div, fill, point, prelude::FluentBuilder, px, relative, rems, rgb,
-    size,
+    AnyElement, App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Div,
+    FocusHandle, FontWeight, HighlightStyle, InteractiveElement, InteractiveText, IntoElement,
+    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, PathPromptOptions,
+    Pixels, Point, Render, Rgba, ScrollHandle, ScrollWheelEvent, StatefulInteractiveElement,
+    Styled, StyledText, Task, TextLayout, WeakEntity, Window, actions, canvas, combine_highlights,
+    div, fill, point, prelude::FluentBuilder, px, relative, rems, rgb, size,
 };
 
 use crate::config::Config;
 
 use crate::markdown::{self, Block, Document, Inline, Marker};
 use crate::minimap::Geometry;
+use crate::selection::{Piece, Position, Selection, word_at};
 use crate::theme::{THEMES, Theme};
 use crate::tree::{self, Node};
 
@@ -47,7 +51,9 @@ actions!(
         GoBack,
         Reload,
         ToggleThemes,
-        ToggleMinimap
+        ToggleMinimap,
+        Copy,
+        SelectAll
     ]
 );
 
@@ -61,6 +67,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-[", GoBack, None),
         KeyBinding::new("secondary-r", Reload, None),
         KeyBinding::new("secondary-t", ToggleThemes, None),
+        KeyBinding::new("secondary-c", Copy, None),
+        KeyBinding::new("secondary-a", SelectAll, None),
         // cmd-m は Mac の「しまう」なので、shift をつける
         KeyBinding::new("secondary-shift-m", ToggleMinimap, None),
     ]);
@@ -93,6 +101,14 @@ pub struct Viewer {
     minimap: Rc<Cell<(Bounds<Pixels>, Geometry)>>,
     /// ミニマップの枠をつかんでいるとき、枠の上の端からつかんだ場所までの長さ
     minimap_grab: Option<f32>,
+    /// 本文の文字のかけらと、その場所の控え。上から順。描くたびに作り直す
+    pieces: RefCell<Vec<(Piece, TextLayout)>>,
+    /// 選んでいる範囲
+    selection: Option<Selection>,
+    /// ドラッグで選んでいるあいだだけ入っている。中身は、はみ出したときにスクロールする処理
+    selecting: Option<Task<()>>,
+    /// ドラッグ中の、最後のマウスの場所
+    mouse: Point<Pixels>,
     /// テーマの一覧を開いているか
     themes_open: bool,
     /// キー操作を受け取るための印。これが当たっている要素にキーが届く
@@ -133,6 +149,10 @@ impl Viewer {
             minimap_open,
             minimap: Rc::default(),
             minimap_grab: None,
+            pieces: RefCell::default(),
+            selection: None,
+            selecting: None,
+            mouse: Point::default(),
             themes_open: false,
             focus_handle: cx.focus_handle(),
         };
@@ -169,13 +189,19 @@ impl Viewer {
         // 消えたフォルダは、開いている印も外す
         self.expanded.retain(|dir| dir.is_dir());
         if let Some(path) = &self.selected {
-            self.document = Some(
+            let document = Some(
                 read_to_string(path)
                     .map(|text| markdown::parse(&text))
                     .map_err(|e| {
                         format!("読めませんでした（消えたか、名前が変わったかもしれません）：{e}")
                     }),
             );
+            // 中身が変わっていたら、選んでいた場所がずれるので、選択をやめる
+            if document != self.document {
+                self.selection = None;
+                self.selecting = None;
+            }
+            self.document = document;
         }
     }
 
@@ -216,6 +242,8 @@ impl Viewer {
         self.selected = Some(path);
         self.open_count += 1;
         self.scroll = ScrollHandle::new();
+        self.selection = None;
+        self.selecting = None;
     }
 
     /// ファイルを開く。今開いているものは「戻る」のために覚えておく
@@ -563,6 +591,9 @@ impl Viewer {
             next_id: Cell::new(0),
             mini: false,
         };
+        // かけらの控えは、描くたびに作り直す
+        self.pieces.borrow_mut().clear();
+
         // 「戻る」ボタン。戻れるファイルがあるときだけ出す
         let back = (!self.history.is_empty()).then(|| {
             small_button("back", "← 戻る", self.theme)
@@ -581,6 +612,14 @@ impl Viewer {
             .h_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .cursor(CursorStyle::IBeam)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.press_content(event, cx);
+                    cx.notify();
+                }),
+            )
             .line_height(relative(1.6))
             .child(self.render_column(back, &ctx))
     }
@@ -611,7 +650,7 @@ impl Viewer {
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(self.theme.heading))
                             .pb_2()
-                            .child(title.clone()),
+                            .child(self.piece(title.clone(), vec![], ctx, "", String::new())),
                     )
                 })
                 .child(render_labels(
@@ -619,7 +658,10 @@ impl Viewer {
                     count_tasks(doc),
                     self.theme,
                 ))
-                .children(doc.blocks.iter().map(|block| self.render_block(block, ctx)))
+                .children(doc.blocks.iter().enumerate().map(|(i, block)| {
+                    let prev = i.checked_sub(1).map(|i| &doc.blocks[i]);
+                    self.render_block(block, prev, ctx)
+                }))
                 .child(
                     div()
                         .pt_8()
@@ -760,6 +802,12 @@ impl Viewer {
         self.minimap_grab = Some(y - geometry.slider_top(scroll));
     }
 
+    /// マウスのボタンを離した
+    fn end_drag(&mut self) {
+        self.minimap_grab = None;
+        self.selecting = None;
+    }
+
     /// ミニマップの枠をつかんだまま動かした
     fn drag_minimap(&mut self, y: Pixels) {
         if let Some(grab) = self.minimap_grab {
@@ -770,12 +818,19 @@ impl Viewer {
     }
 
     /// ブロック1つを、画面の部品にする（M3）
-    fn render_block(&self, block: &Block, ctx: &RenderCtx) -> AnyElement {
+    fn render_block(&self, block: &Block, prev: Option<&Block>, ctx: &RenderCtx) -> AnyElement {
+        // コピーしたときの、1つ前のブロックとのあいだ。箇条書きどうしは詰め、ほかは1行あける
+        let gap = match (prev, block) {
+            (Some(Block::ListItem { .. }), Block::ListItem { .. }) => "\n",
+            _ => "\n\n",
+        };
+        // ブロックの中の i 行目の前に入れるもの
+        let before = |i: usize| if i == 0 { gap } else { "\n" };
         match block {
             Block::Heading { level, text } => {
                 let d = div()
                     .text_color(rgb(self.theme.heading))
-                    .child(self.rich_text(text, ctx));
+                    .child(self.rich_text(text, ctx, gap, String::new()));
                 match level {
                     1 => d.text_2xl().font_weight(FontWeight::BOLD).pt_6().pb_2(),
                     2 => d
@@ -792,11 +847,9 @@ impl Viewer {
             }
             Block::Paragraph(lines) => div()
                 .pb_3()
-                .children(
-                    lines
-                        .iter()
-                        .map(|line| div().child(self.rich_text(line, ctx))),
-                )
+                .children(lines.iter().enumerate().map(|(i, line)| {
+                    div().child(self.rich_text(line, ctx, before(i), String::new()))
+                }))
                 .into_any_element(),
             Block::ListItem {
                 indent,
@@ -810,6 +863,14 @@ impl Viewer {
                     Marker::Task(false) => "☐".to_string(),
                     Marker::Task(true) => "☑".to_string(),
                 };
+                // コピーしたときは、Markdown の書き方に戻す
+                let copied_mark = match marker {
+                    Marker::Bullet => "- ".to_string(),
+                    Marker::Number(n) => format!("{n}. "),
+                    Marker::Task(false) => "- [ ] ".to_string(),
+                    Marker::Task(true) => "- [x] ".to_string(),
+                };
+                let prefix = "  ".repeat(*indent as usize) + &copied_mark;
                 div()
                     .flex()
                     .gap_2()
@@ -831,7 +892,7 @@ impl Viewer {
                             .flex_1()
                             .min_w(px(0.))
                             .when(done, |d| d.text_color(rgb(self.theme.muted)).line_through())
-                            .child(self.rich_text(text, ctx)),
+                            .child(self.rich_text(text, ctx, gap, prefix)),
                     )
                     .into_any_element()
             }
@@ -841,11 +902,9 @@ impl Viewer {
                 .border_l_2()
                 .border_color(rgb(self.theme.muted))
                 .text_color(rgb(self.theme.muted))
-                .children(
-                    lines
-                        .iter()
-                        .map(|line| div().child(self.rich_text(line, ctx))),
-                )
+                .children(lines.iter().enumerate().map(|(i, line)| {
+                    div().child(self.rich_text(line, ctx, before(i), String::new()))
+                }))
                 .into_any_element(),
             Block::Rule => div()
                 .my_4()
@@ -868,10 +927,10 @@ impl Viewer {
                             .child(lang.clone()),
                     )
                 })
-                .children(lines.iter().map(|line| {
+                .children(lines.iter().enumerate().map(|(i, line)| {
                     // 空行は高さが0になって詰まるので、空白を1つ入れて残す
                     let line = if line.is_empty() { " " } else { line };
-                    div().child(line.to_string())
+                    div().child(self.piece(line.to_string(), vec![], ctx, before(i), String::new()))
                 }))
                 .into_any_element(),
             Block::Table(rows) => div()
@@ -890,22 +949,231 @@ impl Viewer {
                         .when(i > 0 && !ctx.mini, |d| {
                             d.border_t_1().border_color(rgb(self.theme.border))
                         })
-                        .children(row.iter().map(|cell| {
+                        .children(row.iter().enumerate().map(|(j, cell)| {
+                            // 表は、マスのあいだをタブにする。Excel に貼ると、そのまま表になる
+                            let before = if j == 0 { before(i) } else { "\t" };
                             div()
                                 .flex_1()
                                 .min_w(px(0.))
                                 .px_2()
                                 .py_1()
-                                .child(self.rich_text(cell, ctx))
+                                .child(self.rich_text(cell, ctx, before, String::new()))
                         }))
                 }))
                 .into_any_element(),
         }
     }
 
+    /// 選択できる文字のかけらを1つ作る。選ばれている部分には色をつける。
+    /// 場所を調べるための控え（layout）を、上から順に覚えておく
+    fn piece(
+        &self,
+        text: String,
+        highlights: Vec<(Range<usize>, HighlightStyle)>,
+        ctx: &RenderCtx,
+        before: &'static str,
+        prefix: String,
+    ) -> StyledText {
+        if ctx.mini {
+            return StyledText::new(text).with_highlights(highlights);
+        }
+        let mut pieces = self.pieces.borrow_mut();
+        let selected = self
+            .selection
+            .and_then(|s| s.range_in(pieces.len(), text.len()))
+            // ファイルが書き変わって、文字の途中になってしまったとき
+            .filter(|r| text.is_char_boundary(r.start) && text.is_char_boundary(r.end));
+        let mut highlights = highlights;
+        if let Some(selected) = selected {
+            let background_color = Some(color(self.theme.accent).opacity(0.35));
+            let mark = HighlightStyle {
+                background_color,
+                ..Default::default()
+            };
+            // 太字などの範囲を、選択の端で切り分ける
+            highlights = combine_highlights(highlights, [(selected.clone(), mark)]).collect();
+            // コードはもともと背景に色があるので、選んだところは選択の色で上書きする
+            for (range, style) in &mut highlights {
+                if selected.start <= range.start && range.end <= selected.end {
+                    style.background_color = background_color;
+                }
+            }
+        }
+        let styled = StyledText::new(text.clone()).with_highlights(highlights);
+        // コードの空行は、画面では空白を1つ入れている。コピーするときは空にする
+        let text = if text == " " { String::new() } else { text };
+        pieces.push((
+            Piece {
+                before,
+                prefix,
+                text,
+            },
+            styled.layout().clone(),
+        ));
+        styled
+    }
+
+    /// 画面の場所から、いちばん近い文字の場所を探す
+    fn position_at(&self, mouse: Point<Pixels>) -> Option<Position> {
+        let pieces = self.pieces.borrow();
+        // 上下に近いものを先に、同じなら左右に近いもの（表のマス）を選ぶ
+        let away = |v: Pixels, from: Pixels, to: Pixels| (from - v).max(v - to).max(px(0.));
+        let distance = |layout: &TextLayout| {
+            let b = layout.bounds();
+            (
+                away(mouse.y, b.top(), b.bottom()),
+                away(mouse.x, b.left(), b.right()),
+            )
+        };
+        let (piece, (content, layout)) = pieces.iter().enumerate().min_by(|(_, a), (_, b)| {
+            distance(&a.1)
+                .partial_cmp(&distance(&b.1))
+                .unwrap_or(Ordering::Equal)
+        })?;
+
+        let b = layout.bounds();
+        if mouse.y < b.top() {
+            return Some(Position { piece, byte: 0 });
+        }
+        let end = content.text.len();
+        if mouse.y > b.bottom() {
+            return Some(Position { piece, byte: end });
+        }
+        let mut byte = match layout.index_for_position(mouse) {
+            Ok(byte) | Err(byte) => byte.min(end),
+        };
+        // 文字の右半分にいるなら、その文字の後ろにする
+        if let Some(c) = content
+            .text
+            .get(byte..)
+            .and_then(|rest| rest.chars().next())
+        {
+            let next = byte + c.len_utf8();
+            if let (Some(left), Some(right)) = (
+                layout.position_for_index(byte),
+                layout.position_for_index(next),
+            ) {
+                if left.y == right.y && mouse.x > (left.x + right.x) / 2. {
+                    byte = next;
+                }
+            }
+        }
+        Some(Position { piece, byte })
+    }
+
+    /// 本文でマウスを押した。1回なら選び始め、2回ならことば、3回ならひとかたまりを選ぶ
+    fn press_content(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let Some(at) = self.position_at(event.position) else {
+            return;
+        };
+        let whole = |range: Range<usize>| Selection {
+            anchor: Position {
+                byte: range.start,
+                ..at
+            },
+            head: Position {
+                byte: range.end,
+                ..at
+            },
+        };
+        if event.click_count >= 2 {
+            let pieces = self.pieces.borrow();
+            let text = &pieces[at.piece].0.text;
+            self.selection = Some(whole(if event.click_count == 2 {
+                word_at(text, at.byte)
+            } else {
+                0..text.len()
+            }));
+            return;
+        }
+        // shift を押しながらなら、前に選び始めた場所から、ここまで
+        let anchor = match self.selection {
+            Some(selection) if event.modifiers.shift => selection.anchor,
+            _ => at,
+        };
+        self.selection = Some(Selection { anchor, head: at });
+        self.mouse = event.position;
+
+        // ドラッグしているあいだ、本文の上下にはみ出したらスクロールする。
+        // マウスを止めていても進むように、短い間隔で確かめる。離すと、この処理ごと捨てる
+        self.selecting = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                if this.update(cx, |this, cx| this.auto_scroll(cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// ドラッグでマウスが動いた
+    fn drag_selection(&mut self, mouse: Point<Pixels>) {
+        self.mouse = mouse;
+        if let (Some(head), Some(selection)) = (self.position_at(mouse), &mut self.selection) {
+            selection.head = head;
+        }
+    }
+
+    /// ドラッグ中に、本文の上下の端の近くか、その外にいたら、その方向へスクロールする。
+    /// 端の内側から始めるのは、画面いっぱいに広げていると、外に出られないため
+    fn auto_scroll(&mut self, cx: &mut Context<Self>) {
+        // 押しただけで、まだ動かしていないとき
+        if self.selection.is_none_or(|s| s.is_empty()) {
+            return;
+        }
+        let bounds = self.scroll.bounds();
+        let top = bounds.top() + px(24.);
+        let bottom = bounds.bottom() - px(24.);
+        let over = if self.mouse.y < top {
+            self.mouse.y - top
+        } else if self.mouse.y > bottom {
+            self.mouse.y - bottom
+        } else {
+            return;
+        };
+        // 遠くまで引っぱるほど速く。ただし速すぎないようにする
+        let step = (over * 0.3).clamp(px(-30.), px(30.));
+        let max = self.scroll.max_offset().height;
+        let y = (self.scroll.offset().y - step).clamp(-max, px(0.));
+        self.scroll.set_offset(point(px(0.), y));
+        self.drag_selection(self.mouse);
+        cx.notify();
+    }
+
+    /// 選んでいる文字をコピーする。何も選んでいなければ、クリップボードはそのまま
+    fn copy(&self, cx: &mut Context<Self>) {
+        let pieces: Vec<Piece> = self.pieces.borrow().iter().map(|p| p.0.clone()).collect();
+        let text = self.selection.map(|s| s.text(&pieces)).unwrap_or_default();
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// 本文を全部選ぶ
+    fn select_all(&mut self) {
+        let pieces = self.pieces.borrow();
+        if let Some((last, (content, _))) = pieces.iter().enumerate().next_back() {
+            self.selection = Some(Selection {
+                anchor: Position { piece: 0, byte: 0 },
+                head: Position {
+                    piece: last,
+                    byte: content.text.len(),
+                },
+            });
+        }
+    }
+
     /// 行の中の装飾（太字・コード・リンク）をつけた文字にする（M5）。
     /// 飛び先が見つかったリンクは、クリックするとそのページを開く
-    fn rich_text(&self, src: &str, ctx: &RenderCtx) -> AnyElement {
+    fn rich_text(
+        &self,
+        src: &str,
+        ctx: &RenderCtx,
+        before: &'static str,
+        prefix: String,
+    ) -> AnyElement {
         let (text, spans) = markdown::inline(src);
 
         let mut highlights = Vec::new();
@@ -944,7 +1212,7 @@ impl Viewer {
             highlights.push((range, style));
         }
 
-        let styled = StyledText::new(text).with_highlights(highlights);
+        let styled = self.piece(text, highlights, ctx, before, prefix);
         if link_ranges.is_empty() || ctx.mini {
             return styled.into_any_element();
         }
@@ -956,6 +1224,10 @@ impl Viewer {
                 let path = link_targets[index].clone();
                 viewer
                     .update(cx, |this, cx| {
+                        // リンクの文字をドラッグで選んだだけのときは、移らない
+                        if this.selection.is_some_and(|s| !s.is_empty()) {
+                            return;
+                        }
                         this.open(path);
                         cx.notify();
                     })
@@ -1001,23 +1273,34 @@ impl Render for Viewer {
                 this.themes_open = !this.themes_open;
                 cx.notify();
             }))
-            // ミニマップをつかんだまま、外にはみ出しても動かせるように、画面全体で受け取る
+            // ミニマップをつかんだときや文字を選んでいるとき、外にはみ出しても続けられるように、画面全体で受け取る
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                if this.minimap_grab.is_none() {
+                if this.minimap_grab.is_none() && this.selecting.is_none() {
                     return;
                 }
-                if event.dragging() {
-                    this.drag_minimap(event.position.y);
-                } else {
+                if !event.dragging() {
                     // ウィンドウの外でボタンを離したとき
-                    this.minimap_grab = None;
+                    this.end_drag();
+                } else if this.selecting.is_some() {
+                    this.drag_selection(event.position);
+                } else {
+                    this.drag_minimap(event.position.y);
                 }
                 cx.notify();
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.minimap_grab = None),
+                cx.listener(|this, _, _, _| this.end_drag()),
             )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.end_drag()),
+            )
+            .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                this.select_all();
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &ToggleMinimap, _, cx| {
                 this.set_minimap_open(!this.minimap_open);
                 cx.notify();

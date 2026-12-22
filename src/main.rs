@@ -8,6 +8,7 @@
 mod config;
 mod markdown;
 mod minimap;
+mod selection;
 mod theme;
 mod tree;
 mod viewer;
