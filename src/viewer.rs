@@ -1,13 +1,14 @@
 //! ビューワーの画面。左にツリー、右に選んだファイルの本文を出す
 
 mod people_view;
+mod picture_view;
 mod search_box;
 mod today_view;
 
 use std::{
     cell::{Cell, RefCell},
     cmp::Ordering,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::read_to_string,
     ops::Range,
     path::{Path, PathBuf},
@@ -22,12 +23,13 @@ use gpui::{
     InteractiveText, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement, PathPromptOptions, Pixels, Point, Render, Rgba, ScrollHandle, ScrollWheelEvent,
     StatefulInteractiveElement, Styled, StyledText, Task, TextLayout, WeakEntity, Window, actions,
-    canvas, combine_highlights, div, fill, point, prelude::FluentBuilder, px, relative, rems, rgb,
-    size,
+    canvas, combine_highlights, div, fill, img, point, prelude::FluentBuilder, px, relative, rems,
+    rgb, size,
 };
 
 use crate::checkbox;
 use crate::config::Config;
+use crate::diagram::{self, Picture, Rasterize};
 
 use crate::input::{Cancel, Submit, TextInput};
 use crate::markdown::{self, Block, Document, Inline, Marker};
@@ -40,6 +42,7 @@ use crate::theme::{self, THEMES, Theme};
 use crate::today::Today;
 use crate::tree::{self, Node};
 use people_view::{Current, People};
+use picture_view::Zoomed;
 use search_box::SearchBox;
 
 // コードブロックの文字の形（等幅のフォント）。OSごとに入っているものが違うので分ける
@@ -74,6 +77,7 @@ actions!(
         ShowProjects,
         ShowPeople,
         ShowToday,
+        ClosePicture,
         NewNote,
         Search,
         Reload,
@@ -96,6 +100,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-1", ShowProjects, None),
         KeyBinding::new("secondary-2", ShowPeople, None),
         KeyBinding::new("secondary-3", ShowToday, None),
+        KeyBinding::new("escape", ClosePicture, None),
         KeyBinding::new("secondary-n", NewNote, None),
         KeyBinding::new("secondary-p", Search, None),
         KeyBinding::new("secondary-r", Reload, None),
@@ -193,6 +198,11 @@ pub struct Viewer {
     mouse: Point<Pixels>,
     /// テーマの一覧を開いているか
     themes_open: bool,
+    /// 描き終わった図。中身とテーマごとに覚えておき、画面を描くたびに作り直さない
+    pictures: RefCell<HashMap<(String, &'static str), Option<Picture>>>,
+    rasterize: Rasterize,
+    /// 大きく出している図
+    zoomed: Option<Zoomed>,
     /// キー操作を受け取るための印。これが当たっている要素にキーが届く
     pub focus_handle: FocusHandle,
 }
@@ -250,6 +260,9 @@ impl Viewer {
             selecting: None,
             mouse: Point::default(),
             themes_open: false,
+            pictures: RefCell::default(),
+            rasterize: diagram::rasterizer(cx),
+            zoomed: None,
             focus_handle: cx.focus_handle(),
         };
         if let Some(root) = root {
@@ -373,6 +386,7 @@ impl Viewer {
     fn clear_page(&mut self) {
         self.selected = None;
         self.document = None;
+        self.zoomed = None;
         self.projects = None;
         self.people = None;
         self.today = None;
@@ -1315,6 +1329,19 @@ impl Viewer {
         Some(button.into_any_element())
     }
 
+    /// ```mermaid のコードなら、図にして返す。1度描いたものは覚えておく
+    fn picture(&self, lang: &str, lines: &[String]) -> Option<Picture> {
+        if !lang.eq_ignore_ascii_case("mermaid") {
+            return None;
+        }
+        let source = lines.join("\n");
+        let mut pictures = self.pictures.borrow_mut();
+        pictures
+            .entry((source, self.theme.id))
+            .or_insert_with_key(|(source, _)| diagram::draw(source, self.theme, &self.rasterize))
+            .clone()
+    }
+
     /// 右端のミニマップ。本文をそのまま小さく描いて、今見えている範囲に枠をつける
     fn render_minimap(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ctx = RenderCtx {
@@ -1545,28 +1572,39 @@ impl Viewer {
                 .h(px(1.))
                 .bg(rgb(self.theme.border))
                 .into_any_element(),
-            Block::Code { lang, lines } => div()
-                .my_2()
-                .p_3()
-                .rounded_md()
-                .bg(rgb(self.theme.code_bg))
-                .font_family(CODE_FONT)
-                .text_sm()
-                .line_height(relative(1.5))
-                .when(!lang.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(self.theme.muted))
-                            .child(lang.clone()),
-                    )
-                })
-                .children(lines.iter().enumerate().map(|(i, line)| {
-                    // 空行は高さが0になって詰まるので、空白を1つ入れて残す
-                    let line = if line.is_empty() { " " } else { line };
-                    div().child(self.piece(line.to_string(), vec![], ctx, before(i), String::new()))
-                }))
-                .into_any_element(),
+            Block::Code { lang, lines } => {
+                if let Some(picture) = self.picture(lang, lines) {
+                    return self.render_picture(picture, ctx);
+                }
+                div()
+                    .my_2()
+                    .p_3()
+                    .rounded_md()
+                    .bg(rgb(self.theme.code_bg))
+                    .font_family(CODE_FONT)
+                    .text_sm()
+                    .line_height(relative(1.5))
+                    .when(!lang.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(self.theme.muted))
+                                .child(lang.clone()),
+                        )
+                    })
+                    .children(lines.iter().enumerate().map(|(i, line)| {
+                        // 空行は高さが0になって詰まるので、空白を1つ入れて残す
+                        let line = if line.is_empty() { " " } else { line };
+                        div().child(self.piece(
+                            line.to_string(),
+                            vec![],
+                            ctx,
+                            before(i),
+                            String::new(),
+                        ))
+                    }))
+                    .into_any_element()
+            }
             Block::Table(rows) => div()
                 .my_2()
                 .border_1()
@@ -2066,6 +2104,10 @@ impl Render for Viewer {
                 this.open_today();
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &ClosePicture, _, cx| {
+                this.zoomed = None;
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &NewNote, window, cx| {
                 this.new_note(window, cx);
                 cx.notify();
@@ -2110,6 +2152,7 @@ impl Render for Viewer {
                     )),
                 ))
             })
+            .children(self.zoomed.as_ref().map(|z| self.render_zoomed(z, cx)))
             .children(self.search.as_ref().map(|s| self.render_search(s, cx)))
     }
 }

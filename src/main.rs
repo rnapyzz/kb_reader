@@ -7,6 +7,7 @@
 
 mod checkbox;
 mod config;
+mod diagram;
 mod input;
 mod markdown;
 mod minimap;
