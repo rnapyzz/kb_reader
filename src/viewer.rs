@@ -159,6 +159,11 @@ pub struct Viewer {
     sidebar_width: f32,
     /// 左の一覧の境目をつかんでいるか
     sidebar_grab: bool,
+    /// 今のページを開いてからチェックをつけた行。終わったものを隠す画面（1on1、付せん）でも、
+    /// 押し間違えたときに戻せるように、開き直すまでは出しておく
+    checked: Vec<usize>,
+    /// 付せんのファイルで、外したものも出すか
+    show_done_notes: bool,
     /// うまくいかなかったときのお知らせ。次に何かを開くと消える
     notice: Option<String>,
     /// 画面の色の組み合わせ
@@ -224,6 +229,8 @@ impl Viewer {
                 .unwrap_or(SIDEBAR_WIDTH)
                 .clamp(SIDEBAR_MIN, SIDEBAR_MAX),
             sidebar_grab: false,
+            checked: Vec::new(),
+            show_done_notes: false,
             notice: None,
             theme: theme::find(config.theme.as_deref()),
             scroll: ScrollHandle::new(),
@@ -280,8 +287,7 @@ impl Viewer {
             self.projects = Some(projects::load(&self.files));
         }
         if let Some(old) = self.people.take() {
-            let mut people = People::load(&self.files, old.current.clone());
-            people.checked = old.checked.clone();
+            let people = People::load(&self.files, old.current.clone());
             // 中身が変わっていたら、選んでいた場所がずれるので、選択をやめる
             if people != old {
                 self.selection = None;
@@ -353,6 +359,8 @@ impl Viewer {
         self.projects = None;
         self.people = None;
         self.notice = None;
+        self.checked.clear();
+        self.show_done_notes = false;
         self.open_count += 1;
         self.scroll = ScrollHandle::new();
         self.selection = None;
@@ -463,11 +471,8 @@ impl Viewer {
         self.notice = checkbox::toggle(path, at, text, done)
             .err()
             .map(|e| format!("チェックを変えられませんでした：{e}"));
-        if let Some(people) = &mut self.people {
-            // 押してすぐ消えると、間違えたときに戻せないので、開き直すまで出しておく
-            if self.notice.is_none() && !done && people.page().is_some_and(|page| page == path) {
-                people.checked.push(at);
-            }
+        if self.notice.is_none() && !done {
+            self.checked.push(at);
         }
         self.reload();
     }
@@ -720,6 +725,8 @@ impl Viewer {
             link_row("notes", i, is_open, self.theme)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.open(path.clone());
+                    // もう開いているときに押したら、外したばかりのものを片づける
+                    this.checked.clear();
                     cx.notify();
                 }))
                 .child(if file.is_private {
@@ -1183,6 +1190,19 @@ impl Viewer {
             .py_6()
             .children(back.map(|back| div().flex().pb_2().child(back)));
 
+        // 付せんのファイルでは、外したものを隠す
+        let is_notes = self
+            .note_files
+            .iter()
+            .any(|file| self.selected.as_ref() == Some(&file.path));
+        let (blocks, hidden) = match &self.document {
+            Some(Ok(doc)) if is_notes && !self.show_done_notes => {
+                notes::without_done(&doc.blocks, &self.checked)
+            }
+            Some(Ok(doc)) => (doc.blocks.iter().collect(), 0),
+            _ => (Vec::new(), 0),
+        };
+
         match (&title, &self.document) {
             (Some(title), Some(Ok(doc))) => column
                 // 本文の最初の見出しがファイル名と同じなら、名前は重ねて出さない
@@ -1201,10 +1221,20 @@ impl Viewer {
                     count_tasks(doc),
                     self.theme,
                 ))
-                .children(doc.blocks.iter().enumerate().map(|(i, block)| {
-                    let prev = i.checked_sub(1).map(|i| &doc.blocks[i]);
+                .children(blocks.iter().enumerate().map(|(i, block)| {
+                    let prev = i.checked_sub(1).map(|i| blocks[i]);
                     self.render_block(block, prev, ctx)
                 }))
+                .when(is_notes, |c| {
+                    c.when(blocks.is_empty(), |c| {
+                        c.child(
+                            div()
+                                .text_color(rgb(self.theme.muted))
+                                .child("貼ってある付せんはありません"),
+                        )
+                    })
+                    .children(self.render_done_switch(hidden, ctx))
+                })
                 .child(
                     div()
                         .pt_8()
@@ -1219,6 +1249,38 @@ impl Viewer {
                 .text_color(rgb(self.theme.muted))
                 .child("左の一覧からファイルを選んでください"),
         }
+    }
+
+    /// 付せんの一覧の下に置く、外したものを出す・隠すボタン。切り替えるものがなければ None
+    fn render_done_switch(&self, hidden: usize, ctx: &RenderCtx) -> Option<AnyElement> {
+        let label = match (self.show_done_notes, hidden) {
+            (true, _) => "外した付せんを隠す".to_string(),
+            (false, 0) => return None,
+            (false, _) => format!("外した付せんも見る（{hidden}枚）"),
+        };
+        let button = div()
+            .pt_4()
+            .text_sm()
+            .text_color(rgb(self.theme.accent))
+            .child(label);
+        if ctx.mini {
+            return Some(button.into_any_element());
+        }
+        let viewer = ctx.viewer.clone();
+        let button = button
+            .id("done-notes")
+            .cursor_pointer()
+            .hover(|s| s.text_color(rgb(self.theme.strong)))
+            .on_click(move |_, _, cx| {
+                viewer
+                    .update(cx, |this, cx| {
+                        this.show_done_notes = !this.show_done_notes;
+                        this.selection = None;
+                        cx.notify();
+                    })
+                    .ok();
+            });
+        Some(button.into_any_element())
     }
 
     /// 右端のミニマップ。本文をそのまま小さく描いて、今見えている範囲に枠をつける

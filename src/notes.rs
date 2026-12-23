@@ -7,6 +7,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::markdown::{Block, Marker};
+
 const FILE_NAME: &str = "AIへの付せん.md";
 /// とりあえずのメモ置き場。ここがあれば、付せんもここに置く
 const INBOX: &str = "00_inbox";
@@ -127,6 +129,34 @@ pub fn load(files: &[PathBuf]) -> Vec<NoteFile> {
         .collect()
 }
 
+/// 付せんのファイルから、外した（チェックのついた）ものを引用ごと除く。残ったものと、除いた枚数を返す。
+/// kept は、この画面で外したばかりの行。押し間違えても戻せるように残す
+pub fn without_done<'a>(blocks: &'a [Block], kept: &[usize]) -> (Vec<&'a Block>, usize) {
+    let mut hidden = 0;
+    let mut hiding = false;
+    let shown = blocks
+        .iter()
+        .filter(|block| {
+            match block {
+                Block::ListItem {
+                    at,
+                    indent: 0,
+                    marker,
+                    ..
+                } => {
+                    hiding = *marker == Marker::Task(true) && !kept.contains(at);
+                    hidden += usize::from(hiding);
+                }
+                Block::Heading { .. } => hiding = false,
+                // 引用など、付せんの下に書いてあるものは、付せんと一緒にする
+                _ => {}
+            }
+            !hiding
+        })
+        .collect();
+    (shown, hidden)
+}
+
 fn count_open(text: &str) -> usize {
     text.lines().filter(|l| l.starts_with("- [ ] ")).count()
 }
@@ -217,5 +247,16 @@ mod tests {
         );
         assert_eq!(count_open(&text), 2);
         assert_eq!(count_open(&text.replacen("[ ]", "[x]", 1)), 1);
+    }
+
+    #[test]
+    fn 外した付せんは引用ごと隠す() {
+        let text = "- [x] 済み（[[a]]、時刻）\n  > 引用1\n- [ ] まだ（[[b]]、時刻）\n  > 引用2\n- [x] 今外した\n  > 引用3\n";
+        let doc = crate::markdown::parse(text);
+        let just_now = text.find("- [x] 今").unwrap();
+        let (shown, hidden) = without_done(&doc.blocks, &[just_now]);
+        assert_eq!((shown.len(), hidden), (4, 1));
+        let (shown, hidden) = without_done(&doc.blocks, &[]);
+        assert_eq!((shown.len(), hidden), (2, 2));
     }
 }

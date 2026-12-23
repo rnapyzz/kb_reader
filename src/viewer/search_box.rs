@@ -89,6 +89,8 @@ impl Viewer {
         };
         self.close_search(window, cx);
         self.open(hit.path);
+        // 外した付せんの中で見つかったときも飛べるように、全部出しておく
+        self.show_done_notes = hit.found.is_some();
         self.jump = hit.found;
     }
 

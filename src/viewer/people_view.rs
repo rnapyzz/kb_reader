@@ -28,8 +28,6 @@ pub(super) struct People {
     pub(super) current: Option<Current>,
     /// 開いている人の名前が出てくるページ
     mentions: Vec<PathBuf>,
-    /// この画面を開いてから 1on1.md でチェックをつけた行。開き直すまでは、消さずに出しておく
-    pub(super) checked: Vec<usize>,
 }
 
 impl People {
@@ -41,7 +39,6 @@ impl People {
             list,
             current,
             mentions: Vec::new(),
-            checked: Vec::new(),
         };
         if let Some((person, _)) = people.person() {
             people.mentions = people::mentions(person, files);
@@ -127,7 +124,7 @@ impl Viewer {
                         .child(self.render_person_head(person, tab, today, cx))
                         .child(match tab {
                             Tab::OneOnOne => {
-                                self.render_one_on_one(person, &people.checked, today, ctx, cx)
+                                self.render_one_on_one(person, &self.checked, today, ctx, cx)
                             }
                             Tab::Profile => {
                                 self.render_profile(person, &people.mentions, today, ctx, cx)
