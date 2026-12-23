@@ -2,6 +2,7 @@
 
 mod people_view;
 mod search_box;
+mod today_view;
 
 use std::{
     cell::{Cell, RefCell},
@@ -14,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use chrono::{Local, NaiveDate};
+use chrono::{Datelike, Local, NaiveDate};
 use gpui::{
     AnyElement, App, AppContext, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context,
     CursorStyle, Div, Entity, FocusHandle, FontWeight, HighlightStyle, InteractiveElement,
@@ -36,6 +37,7 @@ use crate::projects::{self, Deadline, Project, days_ago, days_left};
 use crate::search::Found;
 use crate::selection::{Piece, Position, Selection, word_at};
 use crate::theme::{self, THEMES, Theme};
+use crate::today::Today;
 use crate::tree::{self, Node};
 use people_view::{Current, People};
 use search_box::SearchBox;
@@ -71,6 +73,7 @@ actions!(
         GoBack,
         ShowProjects,
         ShowPeople,
+        ShowToday,
         NewNote,
         Search,
         Reload,
@@ -92,6 +95,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-[", GoBack, None),
         KeyBinding::new("secondary-1", ShowProjects, None),
         KeyBinding::new("secondary-2", ShowPeople, None),
+        KeyBinding::new("secondary-3", ShowToday, None),
         KeyBinding::new("secondary-n", NewNote, None),
         KeyBinding::new("secondary-p", Search, None),
         KeyBinding::new("secondary-r", Reload, None),
@@ -108,6 +112,7 @@ pub fn bind_keys(cx: &mut App) {
 enum Page {
     Projects,
     People(Option<Current>),
+    Today,
     File(PathBuf),
 }
 
@@ -141,6 +146,8 @@ pub struct Viewer {
     projects: Option<Vec<Project>>,
     /// メンバーの画面。出しているあいだだけ入っている（そのとき selected は None）
     people: Option<People>,
+    /// 今日の画面。出しているあいだだけ入っている（そのとき selected は None）
+    today: Option<Today>,
     /// 付箋のファイル（あれば）。左の一覧の上に出す
     note_files: Vec<NoteFile>,
     /// 書きかけの付箋。入力欄を出しているあいだだけ入っている
@@ -161,7 +168,7 @@ pub struct Viewer {
     sidebar_grab: bool,
     /// 今のページを開いてからチェックをつけた行。終わったものを隠す画面（1on1、付箋）でも、
     /// 押し間違えたときに戻せるように、開き直すまでは出しておく
-    checked: Vec<usize>,
+    checked: Vec<(PathBuf, usize)>,
     /// 付箋のファイルで、外したものも出すか
     show_done_notes: bool,
     /// うまくいかなかったときのお知らせ。次に何かを開くと消える
@@ -216,6 +223,7 @@ impl Viewer {
             document: None,
             projects: None,
             people: None,
+            today: None,
             note_files: Vec::new(),
             draft: None,
             search: None,
@@ -261,6 +269,7 @@ impl Viewer {
         self.history.clear();
         self.projects = None;
         self.people = None;
+        self.today = None;
         self.draft = None;
         self.search = None;
         self.jump = None;
@@ -294,6 +303,14 @@ impl Viewer {
                 self.selecting = None;
             }
             self.people = Some(people);
+        }
+        if self.today.is_some() {
+            let today = Some(self.load_today());
+            if today != self.today {
+                self.selection = None;
+                self.selecting = None;
+            }
+            self.today = today;
         }
         // 消えたフォルダは、開いている印も外す
         self.expanded.retain(|dir| dir.is_dir());
@@ -358,6 +375,7 @@ impl Viewer {
         self.document = None;
         self.projects = None;
         self.people = None;
+        self.today = None;
         self.notice = None;
         self.checked.clear();
         self.show_done_notes = false;
@@ -383,6 +401,8 @@ impl Viewer {
             self.history.push(Page::Projects);
         } else if let Some(people) = &self.people {
             self.history.push(Page::People(people.current.clone()));
+        } else if self.today.is_some() {
+            self.history.push(Page::Today);
         } else if let Some(path) = self.selected.take() {
             self.history.push(Page::File(path));
         }
@@ -397,6 +417,7 @@ impl Viewer {
             }
             Some(Page::Projects) => self.show_projects(),
             Some(Page::People(current)) => self.show_people(current),
+            Some(Page::Today) => self.show_today(),
             None => {}
         }
     }
@@ -466,13 +487,19 @@ impl Viewer {
         self.sidebar_width = (width / rem).clamp(SIDEBAR_MIN, max);
     }
 
+    /// そのファイルで、今のページを開いてからチェックをつけた行
+    fn checked_in(&self, file: &Path) -> Vec<usize> {
+        let lines = self.checked.iter().filter(|(path, _)| path == file);
+        lines.map(|(_, at)| *at).collect()
+    }
+
     /// チェックボックスを押した。ファイルのその1文字だけを書き換えて、読み直す
     fn toggle_task(&mut self, path: &Path, at: usize, text: &str, done: bool) {
         self.notice = checkbox::toggle(path, at, text, done)
             .err()
             .map(|e| format!("チェックを変えられませんでした：{e}"));
         if self.notice.is_none() && !done {
-            self.checked.push(at);
+            self.checked.push((path.to_path_buf(), at));
         }
         self.reload();
     }
@@ -586,6 +613,7 @@ impl Viewer {
                     ),
             )
             .child(self.render_search_link(cx))
+            .child(self.render_today_link(cx))
             .child(self.render_projects_link(cx))
             .child(self.render_people_link(cx))
             .children(self.render_note_links(cx))
@@ -1147,6 +1175,9 @@ impl Viewer {
         if let Some(projects) = &self.projects {
             return self.render_projects(projects, back, cx).into_any_element();
         }
+        if let Some(today) = &self.today {
+            return self.render_today(today, back, &ctx, cx).into_any_element();
+        }
         if let Some(people) = &self.people {
             return self
                 .render_people(people, back, &ctx, cx)
@@ -1197,7 +1228,8 @@ impl Viewer {
             .any(|file| self.selected.as_ref() == Some(&file.path));
         let (blocks, hidden) = match &self.document {
             Some(Ok(doc)) if is_notes && !self.show_done_notes => {
-                notes::without_done(&doc.blocks, &self.checked)
+                let kept = self.selected.as_ref().map(|path| self.checked_in(path));
+                notes::without_done(&doc.blocks, &kept.unwrap_or_default())
             }
             Some(Ok(doc)) => (doc.blocks.iter().collect(), 0),
             _ => (Vec::new(), 0),
@@ -2028,6 +2060,10 @@ impl Render for Viewer {
             }))
             .on_action(cx.listener(|this, _: &ShowPeople, _, cx| {
                 this.open_people(None);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ShowToday, _, cx| {
+                this.open_today();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &NewNote, window, cx| {

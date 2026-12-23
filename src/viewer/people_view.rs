@@ -3,8 +3,6 @@
 use super::*;
 use crate::people::{self, Goal, Person, count_items, days_since, first_line};
 
-/// 前回の1on1から、これだけ日があいたら目立たせる
-const LONG_AGO: i64 = 21;
 /// これまでの1on1を、いくつまで出すか
 const PAST_SHOWN: usize = 5;
 
@@ -124,7 +122,15 @@ impl Viewer {
                         .child(self.render_person_head(person, tab, today, cx))
                         .child(match tab {
                             Tab::OneOnOne => {
-                                self.render_one_on_one(person, &self.checked, today, ctx, cx)
+                                let record = person.record.as_ref();
+                                let checked = record.map(|(path, _)| self.checked_in(path));
+                                self.render_one_on_one(
+                                    person,
+                                    &checked.unwrap_or_default(),
+                                    today,
+                                    ctx,
+                                    cx,
+                                )
                             }
                             Tab::Profile => {
                                 self.render_profile(person, &people.mentions, today, ctx, cx)
@@ -152,7 +158,7 @@ impl Viewer {
             .children(list.iter().enumerate().map(|(i, person)| {
                 let path = person.path.clone();
                 let last = person.last(today);
-                let is_long = last.is_none_or(|last| (today - last).num_days() >= LONG_AGO);
+                let is_long = person.is_quiet(today);
                 let last = match last {
                     Some(last) => format!("前回 {}", days_since(last, today)),
                     None => "1on1はまだ".to_string(),
@@ -452,7 +458,7 @@ impl Viewer {
     }
 }
 
-fn big_title(text: String, theme: &Theme) -> Div {
+pub(super) fn big_title(text: String, theme: &Theme) -> Div {
     div()
         .text_2xl()
         .font_weight(FontWeight::BOLD)
@@ -460,12 +466,12 @@ fn big_title(text: String, theme: &Theme) -> Div {
         .child(text)
 }
 
-fn muted(text: &'static str, theme: &Theme) -> Div {
+pub(super) fn muted(text: &'static str, theme: &Theme) -> Div {
     div().text_sm().text_color(rgb(theme.muted)).child(text)
 }
 
 /// 見出しのついた枠
-fn panel(title: String, theme: &Theme) -> Div {
+pub(super) fn panel(title: String, theme: &Theme) -> Div {
     div()
         .mt_3()
         .px_4()
@@ -484,7 +490,11 @@ fn panel(title: String, theme: &Theme) -> Div {
 }
 
 /// 押すとファイルを開く1行
-fn file_row(name: &'static str, number: usize, theme: &'static Theme) -> gpui::Stateful<Div> {
+pub(super) fn file_row(
+    name: &'static str,
+    number: usize,
+    theme: &'static Theme,
+) -> gpui::Stateful<Div> {
     div()
         .id((name, number))
         .flex()

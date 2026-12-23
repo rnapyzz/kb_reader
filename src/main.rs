@@ -16,6 +16,7 @@ mod projects;
 mod search;
 mod selection;
 mod theme;
+mod today;
 mod tree;
 mod viewer;
 

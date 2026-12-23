@@ -21,6 +21,8 @@ use crate::{
 
 const PROFILE: &str = "プロフィール.md";
 const RECORD: &str = "1on1.md";
+/// 前回の1on1から、これだけ日があいたら目立たせる
+const LONG_AGO: i64 = 21;
 
 /// 1人分
 #[derive(PartialEq)]
@@ -138,6 +140,12 @@ impl Person {
     /// 前回の1on1の日
     pub fn last(&self, today: NaiveDate) -> Option<NaiveDate> {
         self.meetings(today).first().map(|meeting| meeting.date)
+    }
+
+    /// しばらく1on1をしていないか。まだ1回もしていない人も入る
+    pub fn is_quiet(&self, today: NaiveDate) -> bool {
+        self.last(today)
+            .is_none_or(|last| (today - last).num_days() >= LONG_AGO)
     }
 
     /// 前回の1on1の日からあとに、1on1の外で話したこと
