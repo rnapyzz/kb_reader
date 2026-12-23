@@ -166,6 +166,7 @@ fn items<'a>(doc: &'a Document, title: &str) -> Vec<(&'a Marker, String)> {
                 indent: 0,
                 marker,
                 text,
+                ..
             } if inside.is_some() => {
                 found.push((marker, first_sentence(&inline(text).0).to_string()))
             }

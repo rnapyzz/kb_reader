@@ -109,14 +109,15 @@ impl Person {
             .map_or(Vec::new(), |(_, doc)| section(doc, title))
     }
 
-    /// 次に話すこと。チェックのついていないものだけ
-    pub fn topics(&self) -> Vec<&Block> {
-        open_items(self.record_section("次に話すこと"))
+    /// 次に話すこと。チェックのついていないものと、keep の行だけ。
+    /// keep は、今この画面でチェックをつけた行。押してすぐ消えると、間違えたときに戻せないので残す
+    pub fn topics(&self, keep: &[usize]) -> Vec<&Block> {
+        open_items(self.record_section("次に話すこと"), keep)
     }
 
-    /// 約束したこと。チェックのついていないものだけ
-    pub fn promises(&self) -> Vec<&Block> {
-        open_items(self.record_section("約束したこと"))
+    /// 約束したこと。チェックのついていないものと、keep の行だけ
+    pub fn promises(&self, keep: &[usize]) -> Vec<&Block> {
+        open_items(self.record_section("約束したこと"), keep)
     }
 
     /// 今日までにした1on1。新しい順。先の日付（準備で書いたもの）は入れない
@@ -141,7 +142,7 @@ impl Person {
 
     /// 前回の1on1の日からあとに、1on1の外で話したこと
     pub fn talks_since(&self, last: Option<NaiveDate>) -> Vec<&Block> {
-        keep_items(section(&self.profile, "会話のメモ"), |_, text| {
+        keep_items(section(&self.profile, "会話のメモ"), |_, _, text| {
             leading_date(text).is_some_and(|date| last.is_none_or(|last| date >= last))
         })
     }
@@ -191,6 +192,7 @@ impl<'a> Goal<'a> {
                 indent: 0,
                 marker,
                 text,
+                ..
             } = block
             else {
                 return true;
@@ -256,17 +258,21 @@ fn split<'a>(blocks: Vec<&'a Block>) -> (Vec<&'a Block>, Vec<(&'a str, Vec<&'a B
 
 /// いちばん上の段の項目のうち、keep が true のものだけを残す。
 /// 字下げしたものは、上の項目と一緒に残すか消すかする
-fn keep_items<'a>(blocks: Vec<&'a Block>, keep: impl Fn(&Marker, &str) -> bool) -> Vec<&'a Block> {
+fn keep_items<'a>(
+    blocks: Vec<&'a Block>,
+    keep: impl Fn(usize, &Marker, &str) -> bool,
+) -> Vec<&'a Block> {
     let mut keeping = true;
     blocks
         .into_iter()
         .filter(|block| {
             keeping = match block {
                 Block::ListItem {
+                    at,
                     indent: 0,
                     marker,
                     text,
-                } => keep(marker, text),
+                } => keep(*at, marker, text),
                 Block::ListItem { .. } => keeping,
                 _ => true,
             };
@@ -276,9 +282,10 @@ fn keep_items<'a>(blocks: Vec<&'a Block>, keep: impl Fn(&Marker, &str) -> bool) 
 }
 
 /// チェックがついたものと、ひな形のままの空の項目を除く
-fn open_items(blocks: Vec<&Block>) -> Vec<&Block> {
-    keep_items(blocks, |marker, text| {
-        *marker != Marker::Task(true) && !matches!(text, "" | "自分：" | "相手：")
+fn open_items<'a>(blocks: Vec<&'a Block>, kept: &[usize]) -> Vec<&'a Block> {
+    keep_items(blocks, |at, marker, text| {
+        (*marker != Marker::Task(true) || kept.contains(&at))
+            && !matches!(text, "" | "自分：" | "相手：")
     })
 }
 
@@ -357,9 +364,15 @@ mod tests {
     #[test]
     fn 終わっていないものだけを出す() {
         let p = sample();
-        assert_eq!(texts(&p.topics()), ["来期", "希望を聞く"]);
-        assert_eq!(count_items(&p.topics()), 1);
-        assert_eq!(texts(&p.promises()), ["自分：聞いておく"]);
+        assert_eq!(texts(&p.topics(&[])), ["来期", "希望を聞く"]);
+        assert_eq!(count_items(&p.topics(&[])), 1);
+        assert_eq!(texts(&p.promises(&[])), ["自分：聞いておく"]);
+        // 今つけたばかりのものは、まだ出しておく
+        let done = RECORD_TEXT.find("- [x] 相手").unwrap();
+        assert_eq!(
+            texts(&p.promises(&[done])),
+            ["自分：聞いておく", "相手：出す"]
+        );
     }
 
     #[test]
@@ -410,7 +423,7 @@ mod tests {
     fn 記録がなくても読める() {
         let mut p = sample();
         p.record = None;
-        assert!(p.topics().is_empty());
+        assert!(p.topics(&[]).is_empty());
         assert_eq!(p.last(day("2026-12-23")), None);
     }
 }

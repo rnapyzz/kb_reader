@@ -28,6 +28,8 @@ pub(super) struct People {
     pub(super) current: Option<Current>,
     /// 開いている人の名前が出てくるページ
     mentions: Vec<PathBuf>,
+    /// この画面を開いてから 1on1.md でチェックをつけた行。開き直すまでは、消さずに出しておく
+    pub(super) checked: Vec<usize>,
 }
 
 impl People {
@@ -39,6 +41,7 @@ impl People {
             list,
             current,
             mentions: Vec::new(),
+            checked: Vec::new(),
         };
         if let Some((person, _)) = people.person() {
             people.mentions = people::mentions(person, files);
@@ -123,7 +126,9 @@ impl Viewer {
                     column
                         .child(self.render_person_head(person, tab, today, cx))
                         .child(match tab {
-                            Tab::OneOnOne => self.render_one_on_one(person, today, ctx, cx),
+                            Tab::OneOnOne => {
+                                self.render_one_on_one(person, &people.checked, today, ctx, cx)
+                            }
                             Tab::Profile => {
                                 self.render_profile(person, &people.mentions, today, ctx, cx)
                             }
@@ -197,8 +202,8 @@ impl Viewer {
                             .truncate()
                             .child(person.role.clone()),
                     )
-                    .child(count("話すこと", count_items(&person.topics())))
-                    .child(count("約束", count_items(&person.promises())))
+                    .child(count("話すこと", count_items(&person.topics(&[]))))
+                    .child(count("約束", count_items(&person.promises(&[]))))
                     .child(
                         div()
                             .flex_none()
@@ -280,6 +285,7 @@ impl Viewer {
     fn render_one_on_one(
         &self,
         person: &Person,
+        checked: &[usize],
         today: NaiveDate,
         ctx: &RenderCtx,
         cx: &mut Context<Self>,
@@ -297,6 +303,14 @@ impl Viewer {
         };
         let talks = person.talks_since(last.map(|last| last.date));
         let goals = person.goals();
+        let record = person.record.as_ref().map(|(path, _)| path.clone());
+        // 会話のメモだけは、プロフィール.md から来ている
+        let talks = (!talks.is_empty()).then(|| {
+            ctx.set_file(Some(person.path.clone()));
+            panel("前回のあとに、1on1の外で話したこと".to_string(), theme)
+                .child(self.blocks_or(&talks, "", ctx))
+        });
+        ctx.set_file(record);
 
         div()
             .child(
@@ -318,22 +332,17 @@ impl Viewer {
                         panel("次に話すこと".to_string(), theme)
                             .w(relative(0.49))
                             .flex_none()
-                            .child(self.blocks_or(&person.topics(), "まだありません", ctx)),
+                            .child(self.blocks_or(&person.topics(checked), "まだありません", ctx)),
                     ),
             )
             .child(
                 panel("終わっていない約束".to_string(), theme).child(self.blocks_or(
-                    &person.promises(),
+                    &person.promises(checked),
                     "ありません",
                     ctx,
                 )),
             )
-            .when(!talks.is_empty(), |d| {
-                d.child(
-                    panel("前回のあとに、1on1の外で話したこと".to_string(), theme)
-                        .child(self.blocks_or(&talks, "", ctx)),
-                )
-            })
+            .children(talks)
             .when(!goals.is_empty(), |d| {
                 d.child(
                     panel("目標".to_string(), theme)
@@ -384,6 +393,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = self.theme;
+        ctx.set_file(Some(person.path.clone()));
         let (goals, lead) = (person.goals(), person.goals_lead());
         let empty = if goals.is_empty() && lead.is_empty() {
             "プロフィール.md に、まだ何も書いてありません"

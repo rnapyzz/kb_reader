@@ -38,6 +38,8 @@ pub enum Block {
     Paragraph(Vec<String>),
     /// リストの1項目。indent は字下げの段数
     ListItem {
+        /// この行が、ファイルの何バイト目から始まるか。チェックを書き換えるときに使う
+        at: usize,
         indent: usize,
         marker: Marker,
         text: String,
@@ -100,7 +102,7 @@ pub fn parse(text: &str) -> Document {
             && !is_rule(trimmed)
             && !trimmed.starts_with('>')
             && !trimmed.starts_with('|')
-            && list_item(line).is_none();
+            && list_item(line, 0).is_none();
         if !is_paragraph_line && !paragraph.is_empty() {
             blocks.push(Block::Paragraph(std::mem::take(&mut paragraph)));
         }
@@ -179,7 +181,9 @@ pub fn parse(text: &str) -> Document {
             continue;
         }
 
-        if let Some(item) = list_item(line) {
+        // line は text の一部なので、先頭どうしの差が、行の始まる場所になる
+        let at = line.as_ptr() as usize - text.as_ptr() as usize;
+        if let Some(item) = list_item(line, at) {
             blocks.push(item);
             continue;
         }
@@ -235,7 +239,7 @@ fn is_separator_row(row: &[String]) -> bool {
 }
 
 /// `- [ ] やること` や `1. 手順` を読む。字下げは2文字で1段
-fn list_item(line: &str) -> Option<Block> {
+pub fn list_item(line: &str, at: usize) -> Option<Block> {
     let spaces: usize = line
         .chars()
         .take_while(|c| c.is_whitespace())
@@ -260,6 +264,7 @@ fn list_item(line: &str) -> Option<Block> {
             (Marker::Bullet, body)
         };
         return Some(Block::ListItem {
+            at,
             indent,
             marker,
             text: text.trim().to_string(),
@@ -271,6 +276,7 @@ fn list_item(line: &str) -> Option<Block> {
     if !digits.is_empty() {
         if let Some(text) = rest[digits.len()..].strip_prefix(". ") {
             return Some(Block::ListItem {
+                at,
                 indent,
                 marker: Marker::Number(digits),
                 text: text.trim().to_string(),
@@ -386,7 +392,7 @@ mod tests {
         ));
         assert!(matches!(
             &doc.blocks[1],
-            Block::ListItem { indent: 1, marker: Marker::Task(true), text } if text == "できた"
+            Block::ListItem { indent: 1, marker: Marker::Task(true), text, .. } if text == "できた"
         ));
     }
 

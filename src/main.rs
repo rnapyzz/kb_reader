@@ -5,6 +5,7 @@
     windows_subsystem = "windows"
 )]
 
+mod checkbox;
 mod config;
 mod input;
 mod markdown;
@@ -41,9 +42,6 @@ fn initial_root() -> Option<PathBuf> {
 fn main() {
     let root = initial_root();
     let config = Config::load();
-    let zoom = config.zoom.unwrap_or(1.0);
-    let minimap_open = config.minimap.unwrap_or(true);
-    let theme = theme::find(config.theme.as_deref());
 
     Application::new().run(move |cx: &mut App| {
         // キーと操作を結びつける（文字の大きさ、戻る、読み直し、テーマ）
@@ -63,7 +61,7 @@ fn main() {
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
-            let view = cx.new(|cx| Viewer::new(root, zoom, theme, minimap_open, window, cx));
+            let view = cx.new(|cx| Viewer::new(root, &config, window, cx));
             // 開いたらすぐキー操作を受け取れるようにする
             view.read(cx).focus_handle.focus(window);
             view

@@ -25,6 +25,7 @@ use gpui::{
     size,
 };
 
+use crate::checkbox;
 use crate::config::Config;
 
 use crate::input::{Cancel, Submit, TextInput};
@@ -34,7 +35,7 @@ use crate::notes::{self, NoteFile};
 use crate::projects::{self, Deadline, Project, days_ago, days_left};
 use crate::search::Found;
 use crate::selection::{Piece, Position, Selection, word_at};
-use crate::theme::{THEMES, Theme};
+use crate::theme::{self, THEMES, Theme};
 use crate::tree::{self, Node};
 use people_view::{Current, People};
 use search_box::SearchBox;
@@ -48,6 +49,11 @@ const CODE_FONT: &str = "Menlo";
 /// 文字の大きさの倍率の下限・上限
 const ZOOM_MIN: f32 = 0.7;
 const ZOOM_MAX: f32 = 2.0;
+
+/// 左の一覧の幅（rem）。はじめの幅と、下限・上限
+const SIDEBAR_WIDTH: f32 = 16.;
+const SIDEBAR_MIN: f32 = 11.;
+const SIDEBAR_MAX: f32 = 40.;
 
 /// 本文の列の幅の上限（rem）
 const COLUMN_WIDTH: f32 = 48.;
@@ -70,6 +76,7 @@ actions!(
         Reload,
         ToggleThemes,
         ToggleMinimap,
+        ToggleSidebar,
         Copy,
         SelectAll
     ]
@@ -89,6 +96,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-p", Search, None),
         KeyBinding::new("secondary-r", Reload, None),
         KeyBinding::new("secondary-t", ToggleThemes, None),
+        KeyBinding::new("secondary-b", ToggleSidebar, None),
         KeyBinding::new("secondary-c", Copy, None),
         KeyBinding::new("secondary-a", SelectAll, None),
         // cmd-m は Mac の「しまう」なので、shift をつける
@@ -145,6 +153,14 @@ pub struct Viewer {
     history: Vec<Page>,
     /// 文字の大きさの倍率。1.0 がふつう
     zoom: f32,
+    /// 左の一覧を開いているか
+    sidebar_open: bool,
+    /// 左の一覧の幅（rem）。文字の大きさを変えると、幅も一緒に変わる
+    sidebar_width: f32,
+    /// 左の一覧の境目をつかんでいるか
+    sidebar_grab: bool,
+    /// うまくいかなかったときのお知らせ。次に何かを開くと消える
+    notice: Option<String>,
     /// 画面の色の組み合わせ
     theme: &'static Theme,
     /// 本文のスクロールの位置。ミニマップから読んだり動かしたりする
@@ -172,9 +188,7 @@ pub struct Viewer {
 impl Viewer {
     pub fn new(
         root: Option<PathBuf>,
-        zoom: f32,
-        theme: &'static Theme,
-        minimap_open: bool,
+        config: &Config,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -203,10 +217,17 @@ impl Viewer {
             jump: None,
             open_count: 0,
             history: Vec::new(),
-            zoom: zoom.clamp(ZOOM_MIN, ZOOM_MAX),
-            theme,
+            zoom: config.zoom.unwrap_or(1.0).clamp(ZOOM_MIN, ZOOM_MAX),
+            sidebar_open: config.sidebar.unwrap_or(true),
+            sidebar_width: config
+                .sidebar_width
+                .unwrap_or(SIDEBAR_WIDTH)
+                .clamp(SIDEBAR_MIN, SIDEBAR_MAX),
+            sidebar_grab: false,
+            notice: None,
+            theme: theme::find(config.theme.as_deref()),
             scroll: ScrollHandle::new(),
-            minimap_open,
+            minimap_open: config.minimap.unwrap_or(true),
             minimap: Rc::default(),
             minimap_grab: None,
             pieces: RefCell::default(),
@@ -259,7 +280,8 @@ impl Viewer {
             self.projects = Some(projects::load(&self.files));
         }
         if let Some(old) = self.people.take() {
-            let people = People::load(&self.files, old.current.clone());
+            let mut people = People::load(&self.files, old.current.clone());
+            people.checked = old.checked.clone();
             // 中身が変わっていたら、選んでいた場所がずれるので、選択をやめる
             if people != old {
                 self.selection = None;
@@ -330,6 +352,7 @@ impl Viewer {
         self.document = None;
         self.projects = None;
         self.people = None;
+        self.notice = None;
         self.open_count += 1;
         self.scroll = ScrollHandle::new();
         self.selection = None;
@@ -421,6 +444,34 @@ impl Viewer {
         Config::update(|config| config.minimap = Some(open));
     }
 
+    /// 左の一覧を開く・閉じる。設定ファイルに覚えておく
+    fn set_sidebar_open(&mut self, open: bool) {
+        self.sidebar_open = open;
+        self.sidebar_grab = false;
+        Config::update(|config| config.sidebar = Some(open));
+    }
+
+    /// 左の一覧の幅を変える。狭いウィンドウでも、本文が半分は見えるようにする
+    fn set_sidebar_width(&mut self, width: Pixels, window: &Window) {
+        let rem = window.rem_size();
+        let max = (window.viewport_size().width / rem / 2.).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+        self.sidebar_width = (width / rem).clamp(SIDEBAR_MIN, max);
+    }
+
+    /// チェックボックスを押した。ファイルのその1文字だけを書き換えて、読み直す
+    fn toggle_task(&mut self, path: &Path, at: usize, text: &str, done: bool) {
+        self.notice = checkbox::toggle(path, at, text, done)
+            .err()
+            .map(|e| format!("チェックを変えられませんでした：{e}"));
+        if let Some(people) = &mut self.people {
+            // 押してすぐ消えると、間違えたときに戻せないので、開き直すまで出しておく
+            if self.notice.is_none() && !done && people.page().is_some_and(|page| page == path) {
+                people.checked.push(at);
+            }
+        }
+        self.reload();
+    }
+
     /// テーマを変えて、設定ファイルに覚えておく
     fn set_theme(&mut self, theme: &'static Theme) {
         if theme.id != self.theme.id {
@@ -472,7 +523,8 @@ impl Viewer {
             .unwrap_or_default();
 
         div()
-            .w(rems(16.))
+            .relative()
+            .w(rems(self.sidebar_width))
             .h_full()
             .flex_none()
             .flex()
@@ -518,6 +570,14 @@ impl Viewer {
                     .child(
                         small_button("change-folder", "変える", self.theme)
                             .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
+                    )
+                    .child(
+                        small_button("close-sidebar", "«", self.theme).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.set_sidebar_open(false);
+                                cx.notify();
+                            },
+                        )),
                     ),
             )
             .child(self.render_search_link(cx))
@@ -528,6 +588,33 @@ impl Viewer {
             .child(self.render_tree(cx))
             // いちばん下：テーマ
             .child(self.render_themes(cx))
+            .child(self.render_sidebar_edge(cx))
+    }
+
+    /// 左の一覧の右端。つかんで動かすと幅が変わり、ダブルクリックするとはじめの幅に戻る
+    fn render_sidebar_edge(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let accent = rgb(self.theme.accent);
+        div()
+            .id("sidebar-edge")
+            .absolute()
+            .top_0()
+            .right_0()
+            .w(px(5.))
+            .h_full()
+            .occlude()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .when(self.sidebar_grab, |d| d.bg(accent))
+            .hover(|s| s.bg(accent))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if event.click_count == 2 {
+                        this.sidebar_width = SIDEBAR_WIDTH;
+                    }
+                    this.sidebar_grab = true;
+                    cx.notify();
+                }),
+            )
     }
 
     /// 今のテーマの名前。押すと、その上に一覧が開く。
@@ -795,6 +882,18 @@ impl Viewer {
                         )
                     }),
             )
+            .children(self.notice.clone().map(|notice| {
+                div()
+                    .flex_none()
+                    .px_4()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(rgb(self.theme.border))
+                    .bg(rgb(self.theme.sidebar_bg))
+                    .text_sm()
+                    .text_color(rgb(self.theme.heading))
+                    .child(notice)
+            }))
             .children(self.draft.as_ref().map(|d| self.render_draft(d, cx)))
     }
 
@@ -1023,6 +1122,7 @@ impl Viewer {
             viewer: cx.entity().downgrade(),
             next_id: Cell::new(0),
             mini: false,
+            file: RefCell::new(self.selected.clone()),
         };
         // かけらの控えは、描くたびに作り直す
         self.pieces.borrow_mut().clear();
@@ -1127,6 +1227,7 @@ impl Viewer {
             viewer: cx.entity().downgrade(),
             next_id: Cell::new(0),
             mini: true,
+            file: RefCell::default(),
         };
         // 「戻る」ボタンの分の高さをそろえるために、押せない文字を置く
         let back =
@@ -1247,6 +1348,11 @@ impl Viewer {
 
     /// マウスのボタンを離した
     fn end_drag(&mut self) {
+        if self.sidebar_grab {
+            self.sidebar_grab = false;
+            let width = self.sidebar_width;
+            Config::update(|config| config.sidebar_width = Some(width));
+        }
         self.minimap_grab = None;
         self.selecting = None;
     }
@@ -1295,6 +1401,7 @@ impl Viewer {
                 }))
                 .into_any_element(),
             Block::ListItem {
+                at,
                 indent,
                 marker,
                 text,
@@ -1319,17 +1426,7 @@ impl Viewer {
                     .gap_2()
                     .pl(rems(*indent as f32 * 1.25))
                     .pb_1()
-                    .child(
-                        div()
-                            .flex_none()
-                            .min_w(rems(0.9))
-                            .text_color(rgb(if done {
-                                self.theme.accent
-                            } else {
-                                self.theme.muted
-                            }))
-                            .child(mark),
-                    )
+                    .child(self.render_mark(mark, marker, *at, text, ctx))
                     .child(
                         div()
                             .flex_1()
@@ -1405,6 +1502,42 @@ impl Viewer {
                 }))
                 .into_any_element(),
         }
+    }
+
+    /// 箇条書きの頭の印。チェックボックスは、押すとつけたり外したりできる
+    fn render_mark(
+        &self,
+        mark: String,
+        marker: &Marker,
+        at: usize,
+        text: &str,
+        ctx: &RenderCtx,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let done = *marker == Marker::Task(true);
+        let mark = div()
+            .flex_none()
+            .min_w(rems(0.9))
+            .text_color(rgb(if done { theme.accent } else { theme.muted }))
+            .child(mark);
+        let file = ctx.file.borrow().clone();
+        let (Marker::Task(_), Some(file), false) = (marker, file, ctx.mini) else {
+            return mark.into_any_element();
+        };
+        let viewer = ctx.viewer.clone();
+        let text = text.to_string();
+        mark.id(("check", ctx.next_id()))
+            .cursor_pointer()
+            .hover(|s| s.text_color(rgb(theme.strong)))
+            .on_click(move |_, _, cx| {
+                viewer
+                    .update(cx, |this, cx| {
+                        this.toggle_task(&file, at, &text, done);
+                        cx.notify();
+                    })
+                    .ok();
+            })
+            .into_any_element()
     }
 
     /// 選択できる文字のかけらを1つ作る。選ばれている部分には色をつける。
@@ -1782,13 +1915,15 @@ impl Render for Viewer {
                 cx.notify();
             }))
             // ミニマップをつかんだときや文字を選んでいるとき、外にはみ出しても続けられるように、画面全体で受け取る
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                if this.minimap_grab.is_none() && this.selecting.is_none() {
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if this.minimap_grab.is_none() && this.selecting.is_none() && !this.sidebar_grab {
                     return;
                 }
                 if !event.dragging() {
                     // ウィンドウの外でボタンを離したとき
                     this.end_drag();
+                } else if this.sidebar_grab {
+                    this.set_sidebar_width(event.position.x, window);
                 } else if this.selecting.is_some() {
                     this.drag_selection(event.position);
                 } else {
@@ -1821,6 +1956,10 @@ impl Render for Viewer {
                 this.set_minimap_open(!this.minimap_open);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.set_sidebar_open(!this.sidebar_open);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &ShowProjects, _, cx| {
                 this.open_projects();
                 cx.notify();
@@ -1847,7 +1986,7 @@ impl Render for Viewer {
         }
         let has_page = matches!(self.document, Some(Ok(_)));
         base.flex()
-            .child(self.render_sidebar(cx))
+            .when(self.sidebar_open, |d| d.child(self.render_sidebar(cx)))
             .child(self.render_main(cx))
             .when(has_page && self.minimap_open, |d| {
                 d.child(self.render_minimap(cx))
@@ -1858,6 +1997,16 @@ impl Render for Viewer {
                     small_button("open-minimap", "◂ ミニマップ", self.theme).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.set_minimap_open(true);
+                            cx.notify();
+                        },
+                    )),
+                ))
+            })
+            .when(!self.sidebar_open, |d| {
+                d.child(div().absolute().top_1().left_1().child(
+                    small_button("open-sidebar", "» 一覧", self.theme).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.set_sidebar_open(true);
                             cx.notify();
                         },
                     )),
@@ -1875,9 +2024,16 @@ struct RenderCtx {
     viewer: WeakEntity<Viewer>,
     /// クリックできる文字の名札の番号
     next_id: Cell<usize>,
+    /// 今描いているブロックが入っているファイル。チェックボックスを押したときに書き換える先
+    file: RefCell<Option<PathBuf>>,
 }
 
 impl RenderCtx {
+    /// 次に描くブロックが、どのファイルのものかを決める
+    fn set_file(&self, file: Option<PathBuf>) {
+        self.file.replace(file);
+    }
+
     fn next_id(&self) -> usize {
         let id = self.next_id.get();
         self.next_id.set(id + 1);
