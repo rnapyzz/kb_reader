@@ -10,6 +10,7 @@ mod input;
 mod markdown;
 mod minimap;
 mod notes;
+mod people;
 mod projects;
 mod search;
 mod selection;

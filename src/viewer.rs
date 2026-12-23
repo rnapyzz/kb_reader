@@ -1,5 +1,6 @@
 //! ビューワーの画面。左にツリー、右に選んだファイルの本文を出す
 
+mod people_view;
 mod search_box;
 
 use std::{
@@ -35,6 +36,7 @@ use crate::search::Found;
 use crate::selection::{Piece, Position, Selection, word_at};
 use crate::theme::{THEMES, Theme};
 use crate::tree::{self, Node};
+use people_view::{Current, People};
 use search_box::SearchBox;
 
 // コードブロックの文字の形（等幅のフォント）。OSごとに入っているものが違うので分ける
@@ -62,6 +64,7 @@ actions!(
         ZoomReset,
         GoBack,
         ShowProjects,
+        ShowPeople,
         NewNote,
         Search,
         Reload,
@@ -81,6 +84,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-0", ZoomReset, None),
         KeyBinding::new("secondary-[", GoBack, None),
         KeyBinding::new("secondary-1", ShowProjects, None),
+        KeyBinding::new("secondary-2", ShowPeople, None),
         KeyBinding::new("secondary-n", NewNote, None),
         KeyBinding::new("secondary-p", Search, None),
         KeyBinding::new("secondary-r", Reload, None),
@@ -95,6 +99,7 @@ pub fn bind_keys(cx: &mut App) {
 /// 右側に出すもの。「戻る」のために覚えておく
 enum Page {
     Projects,
+    People(Option<Current>),
     File(PathBuf),
 }
 
@@ -126,6 +131,8 @@ pub struct Viewer {
     open_count: usize,
     /// プロジェクトの一覧。出しているあいだだけ入っている（そのとき selected は None）
     projects: Option<Vec<Project>>,
+    /// メンバーの画面。出しているあいだだけ入っている（そのとき selected は None）
+    people: Option<People>,
     /// 付せんのファイル（あれば）。左の一覧の上に出す
     note_files: Vec<NoteFile>,
     /// 書きかけの付せん。入力欄を出しているあいだだけ入っている
@@ -189,6 +196,7 @@ impl Viewer {
             selected: None,
             document: None,
             projects: None,
+            people: None,
             note_files: Vec::new(),
             draft: None,
             search: None,
@@ -224,6 +232,7 @@ impl Viewer {
         self.document = None;
         self.history.clear();
         self.projects = None;
+        self.people = None;
         self.draft = None;
         self.search = None;
         self.jump = None;
@@ -248,6 +257,15 @@ impl Viewer {
         self.note_files = notes::load(&self.files);
         if self.projects.is_some() {
             self.projects = Some(projects::load(&self.files));
+        }
+        if let Some(old) = self.people.take() {
+            let people = People::load(&self.files, old.current.clone());
+            // 中身が変わっていたら、選んでいた場所がずれるので、選択をやめる
+            if people != old {
+                self.selection = None;
+                self.selecting = None;
+            }
+            self.people = Some(people);
         }
         // 消えたフォルダは、開いている印も外す
         self.expanded.retain(|dir| dir.is_dir());
@@ -297,13 +315,21 @@ impl Viewer {
 
     /// ファイルを選ぶ。本文はここで1回だけ読む（render は何度も呼ばれるので、そこでは読まない）
     fn select(&mut self, path: PathBuf) {
+        self.clear_page();
         self.document = Some(
             read_to_string(&path)
                 .map(|text| markdown::parse(&text))
                 .map_err(|e| format!("読めませんでした：{e}")),
         );
         self.selected = Some(path);
+    }
+
+    /// 右側に出しているものを片づける。次のものを出す前に呼ぶ
+    fn clear_page(&mut self) {
+        self.selected = None;
+        self.document = None;
         self.projects = None;
+        self.people = None;
         self.open_count += 1;
         self.scroll = ScrollHandle::new();
         self.selection = None;
@@ -324,6 +350,8 @@ impl Viewer {
     fn remember(&mut self) {
         if self.projects.is_some() {
             self.history.push(Page::Projects);
+        } else if let Some(people) = &self.people {
+            self.history.push(Page::People(people.current.clone()));
         } else if let Some(path) = self.selected.take() {
             self.history.push(Page::File(path));
         }
@@ -337,6 +365,7 @@ impl Viewer {
                 self.select(path);
             }
             Some(Page::Projects) => self.show_projects(),
+            Some(Page::People(current)) => self.show_people(current),
             None => {}
         }
     }
@@ -351,13 +380,8 @@ impl Viewer {
 
     /// 右側を、プロジェクトの一覧に切り替える
     fn show_projects(&mut self) {
+        self.clear_page();
         self.projects = Some(projects::load(&self.files));
-        self.selected = None;
-        self.document = None;
-        self.open_count += 1;
-        self.scroll = ScrollHandle::new();
-        self.selection = None;
-        self.selecting = None;
     }
 
     /// ツリーで、そのファイルが見えるように、上のフォルダを全部開く
@@ -498,6 +522,7 @@ impl Viewer {
             )
             .child(self.render_search_link(cx))
             .child(self.render_projects_link(cx))
+            .child(self.render_people_link(cx))
             .children(self.render_note_links(cx))
             // 下：ツリー
             .child(self.render_tree(cx))
@@ -708,12 +733,12 @@ impl Viewer {
             }))
     }
 
-    /// 右側全体。本文かプロジェクトの一覧と、その下の付せんの入力欄
+    /// 右側全体。本文かプロジェクトの一覧かメンバーと、その下の付せんの入力欄
     fn render_main(&self, cx: &mut Context<Self>) -> impl IntoElement {
         // 文を選び終わったら、付せんを貼るボタンを出す
         let can_add = self.draft.is_none()
             && self.selecting.is_none()
-            && self.selected.is_some()
+            && self.note_page().is_some()
             && self.selection.is_some_and(|s| !s.is_empty());
 
         div()
@@ -1014,6 +1039,11 @@ impl Viewer {
 
         if let Some(projects) = &self.projects {
             return self.render_projects(projects, back, cx).into_any_element();
+        }
+        if let Some(people) = &self.people {
+            return self
+                .render_people(people, back, &ctx, cx)
+                .into_any_element();
         }
 
         div()
@@ -1561,19 +1591,26 @@ impl Viewer {
         self.selection.map(|s| s.text(&pieces)).unwrap_or_default()
     }
 
+    /// 付せんを貼る先のファイル
+    fn note_page(&self) -> Option<&PathBuf> {
+        let from_people = || self.people.as_ref().and_then(People::page);
+        self.selected.as_ref().or_else(from_people)
+    }
+
     /// 付せんの入力欄を出す。書きかけがあれば、文字は残して、貼る先だけを今選んでいるところに変える
     fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let quote = self.selected_text();
-        match (&mut self.draft, &self.selected) {
+        let page = self.note_page().cloned();
+        match (&mut self.draft, page) {
             // 何も選んでいなければ、前の貼る先のまま続きを書く
             (Some(_), _) if quote.is_empty() => {}
             (Some(draft), Some(page)) => {
-                draft.page = page.clone();
+                draft.page = page;
                 draft.quote = quote;
             }
             (None, Some(page)) => {
                 self.draft = Some(Draft {
-                    page: page.clone(),
+                    page,
                     quote,
                     input: cx.new(|cx| TextInput::new("ここ古い、調べて、など", cx)),
                     error: None,
@@ -1788,6 +1825,10 @@ impl Render for Viewer {
                 this.open_projects();
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &ShowPeople, _, cx| {
+                this.open_people(None);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &NewNote, window, cx| {
                 this.new_note(window, cx);
                 cx.notify();
@@ -1929,29 +1970,7 @@ fn project_card(
                         })
                         .child(format!("期限 {deadline}")),
                 )
-                .when(total > 0, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(rems(6.))
-                                    .h(px(4.))
-                                    .rounded_full()
-                                    .bg(rgb(theme.selected_bg))
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .w(relative(done as f32 / total as f32))
-                                            .rounded_full()
-                                            .bg(rgb(theme.accent)),
-                                    ),
-                            )
-                            .child(format!("{done}/{total}")),
-                    )
-                }),
+                .when(total > 0, |d| d.child(progress((done, total), theme))),
         )
         // 下：残っているマイルストーンと、まだ決めていないこと
         .child(
@@ -1967,6 +1986,30 @@ fn project_card(
                     theme,
                 )),
         )
+}
+
+/// 進みの棒と、(できた数, 全部の数)。全部の数が0のときは呼ばない
+fn progress((done, total): (usize, usize), theme: &Theme) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .w(rems(6.))
+                .h(px(4.))
+                .rounded_full()
+                .bg(rgb(theme.selected_bg))
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(done as f32 / total as f32))
+                        .rounded_full()
+                        .bg(rgb(theme.accent)),
+                ),
+        )
+        .child(format!("{done}/{total}"))
 }
 
 /// 見出しと、その下の短い一覧。多いときは「ほか○件」にまとめる

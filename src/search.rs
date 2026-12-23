@@ -150,8 +150,11 @@ impl Page {
         let relative = path.strip_prefix(base).unwrap_or(path).with_extension("");
         let text = |p: &Path| p.to_string_lossy().replace('\\', "/");
         let whole = text(&relative);
-        // 「概要」はあちこちにあるので、フォルダの名前もつけて「〇〇/概要」と出す
-        let depth = if whole.ends_with("/概要") { 2 } else { 1 };
+        // 「概要」などはあちこちにあるので、フォルダの名前もつけて「〇〇/概要」と出す
+        let is_common = ["/概要", "/プロフィール", "/1on1"]
+            .iter()
+            .any(|name| whole.ends_with(name));
+        let depth = if is_common { 2 } else { 1 };
         let cut = whole.rmatch_indices('/').nth(depth - 1).map(|(i, _)| i);
         let (folder, title) = cut.map_or(("", whole.as_str()), |i| (&whole[..i], &whole[i + 1..]));
         Page {
@@ -250,7 +253,7 @@ fn find(text: &str, term: &str) -> Option<Range<usize>> {
     Some(chars[at].0..end)
 }
 
-fn normalize(text: &str) -> String {
+pub fn normalize(text: &str) -> String {
     text.chars().map(fold).collect()
 }
 
