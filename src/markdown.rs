@@ -10,6 +10,25 @@ pub struct Document {
     pub blocks: Vec<Block>,
 }
 
+impl Document {
+    /// 本文を、画面に出す文字だけの1行ずつにする（記号は外す）。
+    /// 並びは、画面に描く順（viewer.rs のかけら）と同じ。検索で見つけた場所まで飛ぶのに使う
+    pub fn lines(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for block in &self.blocks {
+            let mut push = |text: &String| out.push(inline(text).0);
+            match block {
+                Block::Heading { text, .. } | Block::ListItem { text, .. } => push(text),
+                Block::Paragraph(lines) | Block::Quote(lines) => lines.iter().for_each(push),
+                Block::Table(rows) => rows.iter().flatten().for_each(push),
+                Block::Code { lines, .. } => out.extend(lines.iter().cloned()),
+                Block::Rule => {}
+            }
+        }
+        out
+    }
+}
+
 /// 本文の1かたまり
 #[derive(PartialEq)]
 pub enum Block {

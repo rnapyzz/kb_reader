@@ -26,6 +26,9 @@ actions!(
         SelectRight,
         Home,
         End,
+        /// 上下キー。1行の欄では使わないので、受け取るのは、入力欄を置いた側
+        Previous,
+        Next,
         Paste,
         Cut,
         /// Enter。受け取るのは、入力欄を置いた側
@@ -47,6 +50,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("right", Right, context),
         KeyBinding::new("shift-left", SelectLeft, context),
         KeyBinding::new("shift-right", SelectRight, context),
+        KeyBinding::new("up", Previous, context),
+        KeyBinding::new("down", Next, context),
         KeyBinding::new("home", Home, context),
         KeyBinding::new("end", End, context),
         KeyBinding::new("cmd-left", Home, context),

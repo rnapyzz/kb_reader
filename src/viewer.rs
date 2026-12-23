@@ -1,5 +1,7 @@
 //! ビューワーの画面。左にツリー、右に選んだファイルの本文を出す
 
+mod search_box;
+
 use std::{
     cell::{Cell, RefCell},
     cmp::Ordering,
@@ -29,9 +31,11 @@ use crate::markdown::{self, Block, Document, Inline, Marker};
 use crate::minimap::Geometry;
 use crate::notes::{self, NoteFile};
 use crate::projects::{self, Deadline, Project, days_ago, days_left};
+use crate::search::Found;
 use crate::selection::{Piece, Position, Selection, word_at};
 use crate::theme::{THEMES, Theme};
 use crate::tree::{self, Node};
+use search_box::SearchBox;
 
 // コードブロックの文字の形（等幅のフォント）。OSごとに入っているものが違うので分ける
 #[cfg(target_os = "windows")]
@@ -59,6 +63,7 @@ actions!(
         GoBack,
         ShowProjects,
         NewNote,
+        Search,
         Reload,
         ToggleThemes,
         ToggleMinimap,
@@ -77,6 +82,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-[", GoBack, None),
         KeyBinding::new("secondary-1", ShowProjects, None),
         KeyBinding::new("secondary-n", NewNote, None),
+        KeyBinding::new("secondary-p", Search, None),
         KeyBinding::new("secondary-r", Reload, None),
         KeyBinding::new("secondary-t", ToggleThemes, None),
         KeyBinding::new("secondary-c", Copy, None),
@@ -124,6 +130,10 @@ pub struct Viewer {
     note_files: Vec<NoteFile>,
     /// 書きかけの付せん。入力欄を出しているあいだだけ入っている
     draft: Option<Draft>,
+    /// 検索の窓。開いているあいだだけ入っている
+    search: Option<SearchBox>,
+    /// 検索で見つけた場所。ページを描いたあとに、そこまでスクロールする
+    jump: Option<Found>,
     /// これまでに開いたもの。「戻る」で1つずつ戻る
     history: Vec<Page>,
     /// 文字の大きさの倍率。1.0 がふつう
@@ -181,6 +191,8 @@ impl Viewer {
             projects: None,
             note_files: Vec::new(),
             draft: None,
+            search: None,
+            jump: None,
             open_count: 0,
             history: Vec::new(),
             zoom: zoom.clamp(ZOOM_MIN, ZOOM_MAX),
@@ -213,6 +225,8 @@ impl Viewer {
         self.history.clear();
         self.projects = None;
         self.draft = None;
+        self.search = None;
+        self.jump = None;
         // まずホームを開いておく。なければ、プロジェクトの一覧（あれば）
         let home = root.join("ホーム.md");
         self.root = Some(root);
@@ -482,6 +496,7 @@ impl Viewer {
                             .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
                     ),
             )
+            .child(self.render_search_link(cx))
             .child(self.render_projects_link(cx))
             .children(self.render_note_links(cx))
             // 下：ツリー
@@ -557,20 +572,7 @@ impl Viewer {
 
     /// 左の一覧の上に置く、プロジェクトの一覧への入口
     fn render_projects_link(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("projects")
-            .mx_1()
-            .mt_2()
-            .px_2()
-            .py(rems(0.2))
-            .rounded_md()
-            .text_sm()
-            .cursor_pointer()
-            .when(self.projects.is_some(), |d| {
-                d.bg(rgb(self.theme.selected_bg))
-                    .text_color(rgb(self.theme.strong))
-            })
-            .hover(|s| s.bg(rgb(self.theme.hover_bg)))
+        link_row("projects", 0, self.projects.is_some(), self.theme)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_projects();
                 cx.notify();
@@ -578,25 +580,32 @@ impl Viewer {
             .child("プロジェクト一覧")
     }
 
+    /// 検索の窓への入口
+    fn render_search_link(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        link_row("search", 0, false, self.theme)
+            .mt_2()
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_search(window, cx);
+                cx.notify();
+            }))
+            .child("検索")
+            .child(
+                div()
+                    .text_color(rgb(self.theme.muted))
+                    .child(if cfg!(target_os = "macos") {
+                        "⌘P"
+                    } else {
+                        "Ctrl+P"
+                    }),
+            )
+    }
+
     /// 付せんのファイルへの入口。まだ拾われていない数をつける
     fn render_note_links(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let link = |(i, file): (usize, &NoteFile)| {
             let path = file.path.clone();
-            div()
-                .id(("notes", i))
-                .flex()
-                .justify_between()
-                .mx_1()
-                .px_2()
-                .py(rems(0.2))
-                .rounded_md()
-                .text_sm()
-                .cursor_pointer()
-                .when(self.selected.as_ref() == Some(&file.path), |d| {
-                    d.bg(rgb(self.theme.selected_bg))
-                        .text_color(rgb(self.theme.strong))
-                })
-                .hover(|s| s.bg(rgb(self.theme.hover_bg)))
+            let is_open = self.selected.as_ref() == Some(&file.path);
+            link_row("notes", i, is_open, self.theme)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.open(path.clone());
                     cx.notify();
@@ -721,6 +730,21 @@ impl Viewer {
                     .min_h(px(0.))
                     .flex()
                     .child(self.render_content(cx))
+                    // 検索で見つけた場所へ飛ぶ。本文のあとに置くと、文字の場所が決まったあとに呼ばれる
+                    .when(self.jump.is_some(), |d| {
+                        let viewer = cx.entity().downgrade();
+                        d.child(canvas(
+                            move |_, window, _| {
+                                window.on_next_frame(move |_, cx| {
+                                    let _ = viewer.update(cx, |this, cx| {
+                                        this.finish_jump();
+                                        cx.notify();
+                                    });
+                                })
+                            },
+                            |_, _, _, _| {},
+                        ))
+                    })
                     .when(can_add, |d| {
                         d.child(
                             div()
@@ -1768,6 +1792,10 @@ impl Render for Viewer {
                 this.new_note(window, cx);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &Search, window, cx| {
+                this.toggle_search(window, cx);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| {
                 this.go_back();
                 cx.notify();
@@ -1794,6 +1822,7 @@ impl Render for Viewer {
                     )),
                 ))
             })
+            .children(self.search.as_ref().map(|s| self.render_search(s, cx)))
     }
 }
 
@@ -1979,6 +2008,29 @@ fn project_items(title: &'static str, items: &[String], theme: &'static Theme) -
                     .child(format!("ほか{rest}件")),
             )
         })
+}
+
+/// 左の一覧の上に置く、入口の1行
+fn link_row(
+    name: &'static str,
+    number: usize,
+    is_open: bool,
+    theme: &'static Theme,
+) -> gpui::Stateful<Div> {
+    div()
+        .id((name, number))
+        .flex()
+        .justify_between()
+        .mx_1()
+        .px_2()
+        .py(rems(0.2))
+        .rounded_md()
+        .text_sm()
+        .cursor_pointer()
+        .when(is_open, |d| {
+            d.bg(rgb(theme.selected_bg)).text_color(rgb(theme.strong))
+        })
+        .hover(|s| s.bg(rgb(theme.hover_bg)))
 }
 
 /// 小さな文字のボタン

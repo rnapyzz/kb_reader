@@ -11,6 +11,7 @@ mod markdown;
 mod minimap;
 mod notes;
 mod projects;
+mod search;
 mod selection;
 mod theme;
 mod tree;
