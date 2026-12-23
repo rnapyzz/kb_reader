@@ -12,3 +12,7 @@ mermaid-svg = "0.8.0"
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 unicode-segmentation = "1.14.0"
+
+# Windows の .exe にアイコンを入れる。ビルドのときだけ使う
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"

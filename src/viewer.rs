@@ -1142,7 +1142,7 @@ impl Viewer {
                     .text_xl()
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(self.theme.strong))
-                    .child("Markdownビューワー"),
+                    .child("KB Reader"),
             )
             .child(
                 div()

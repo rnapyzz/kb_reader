@@ -1,4 +1,6 @@
-# manager-app
+# KB Reader
+
+<img src="assets/icon.svg" width="96" alt="開いた本の上に星が光るアイコン">
 
 AIと一緒にためたMarkdownのメモから、マネージャーが今見たいところを抜き出して見せる、デスクトップアプリです。RustとGPUIで作っています。
 
@@ -38,6 +40,8 @@ cargo build --release --locked
 ```
 
 `target/release/manager-app`（Windowsは `manager-app.exe`）ができます。最初に開いたときに、読みたいフォルダを選びます。
+
+Macで、アイコンのついた「KB Reader.app」にするには、`sh scripts/mac-app.sh` を動かします。`target/release/` にできるので、「アプリケーション」フォルダに移して使います。Windowsでは、`.exe` にそのままアイコンが入ります。
 
 まず見本で試すなら：
 
