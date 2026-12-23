@@ -52,7 +52,7 @@ impl People {
         Some((person, *tab))
     }
 
-    /// 今見ている面の、もとのファイル。付せんを貼る先になる
+    /// 今見ている面の、もとのファイル。付箋を貼る先になる
     pub(super) fn page(&self) -> Option<&PathBuf> {
         let (person, tab) = self.person()?;
         match (&person.record, tab) {

@@ -346,19 +346,19 @@ mod tests {
     #[test]
     fn 全部のことばがあるページだけ_同じ行にあるものを先に() {
         let index = index(&[
-            ("kb/同じ行.md", "一行目\n\n朝に付せんを貼る"),
-            ("kb/別の行.md", "朝\n\n付せん"),
+            ("kb/同じ行.md", "一行目\n\n朝に付箋を貼る"),
+            ("kb/別の行.md", "朝\n\n付箋"),
             ("kb/片方.md", "朝だけ"),
         ]);
-        let results = index.search("付せん 朝");
+        let results = index.search("付箋 朝");
         assert_eq!(names(&results), ["/同じ行", "/別の行"]);
         assert_eq!(results.hits[0].found.as_ref().unwrap().line, 1);
     }
 
     #[test]
     fn 名前と本文に分かれていてもよい() {
-        let index = index(&[("kb/ビューワー/概要.md", "付せんを作る")]);
-        assert_eq!(index.search("ビューワー 付せん").hits.len(), 1);
+        let index = index(&[("kb/ビューワー/概要.md", "付箋を作る")]);
+        assert_eq!(index.search("ビューワー 付箋").hits.len(), 1);
     }
 
     #[test]

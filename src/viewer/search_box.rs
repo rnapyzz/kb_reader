@@ -53,7 +53,7 @@ impl Viewer {
         });
     }
 
-    /// 窓を閉じる。書きかけの付せんがあれば、そこに戻る
+    /// 窓を閉じる。書きかけの付箋があれば、そこに戻る
     pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search = None;
         match &self.draft {
@@ -89,7 +89,7 @@ impl Viewer {
         };
         self.close_search(window, cx);
         self.open(hit.path);
-        // 外した付せんの中で見つかったときも飛べるように、全部出しておく
+        // 外した付箋の中で見つかったときも飛べるように、全部出しておく
         self.show_done_notes = hit.found.is_some();
         self.jump = hit.found;
     }

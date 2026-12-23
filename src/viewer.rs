@@ -111,10 +111,10 @@ enum Page {
     File(PathBuf),
 }
 
-/// 書きかけの付せん。書いているあいだにほかのページに移っても、貼る先は変わらない
+/// 書きかけの付箋。書いているあいだにほかのページに移っても、貼る先は変わらない
 struct Draft {
     page: PathBuf,
-    /// 選んでいた文。何も選んでいなければ空（ページ全体への付せん）
+    /// 選んでいた文。何も選んでいなければ空（ページ全体への付箋）
     quote: String,
     input: Entity<TextInput>,
     /// 書き込めなかったときのメッセージ
@@ -141,9 +141,9 @@ pub struct Viewer {
     projects: Option<Vec<Project>>,
     /// メンバーの画面。出しているあいだだけ入っている（そのとき selected は None）
     people: Option<People>,
-    /// 付せんのファイル（あれば）。左の一覧の上に出す
+    /// 付箋のファイル（あれば）。左の一覧の上に出す
     note_files: Vec<NoteFile>,
-    /// 書きかけの付せん。入力欄を出しているあいだだけ入っている
+    /// 書きかけの付箋。入力欄を出しているあいだだけ入っている
     draft: Option<Draft>,
     /// 検索の窓。開いているあいだだけ入っている
     search: Option<SearchBox>,
@@ -159,10 +159,10 @@ pub struct Viewer {
     sidebar_width: f32,
     /// 左の一覧の境目をつかんでいるか
     sidebar_grab: bool,
-    /// 今のページを開いてからチェックをつけた行。終わったものを隠す画面（1on1、付せん）でも、
+    /// 今のページを開いてからチェックをつけた行。終わったものを隠す画面（1on1、付箋）でも、
     /// 押し間違えたときに戻せるように、開き直すまでは出しておく
     checked: Vec<usize>,
-    /// 付せんのファイルで、外したものも出すか
+    /// 付箋のファイルで、外したものも出すか
     show_done_notes: bool,
     /// うまくいかなかったときのお知らせ。次に何かを開くと消える
     notice: Option<String>,
@@ -717,7 +717,7 @@ impl Viewer {
             )
     }
 
-    /// 付せんのファイルへの入口。まだ拾われていない数をつける
+    /// 付箋のファイルへの入口。まだ拾われていない数をつける
     fn render_note_links(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let link = |(i, file): (usize, &NoteFile)| {
             let path = file.path.clone();
@@ -730,9 +730,9 @@ impl Viewer {
                     cx.notify();
                 }))
                 .child(if file.is_private {
-                    "付せん（01-private）"
+                    "付箋（01-private）"
                 } else {
-                    "付せん"
+                    "付箋"
                 })
                 .child(
                     div()
@@ -744,7 +744,7 @@ impl Viewer {
         self.note_files.iter().enumerate().map(link).collect()
     }
 
-    /// 本文の下に出す、付せんの入力欄
+    /// 本文の下に出す、付箋の入力欄
     fn render_draft(&self, draft: &Draft, cx: &mut Context<Self>) -> impl IntoElement {
         let page = match &self.root {
             Some(root) => draft.page.strip_prefix(root).unwrap_or(&draft.page),
@@ -827,9 +827,9 @@ impl Viewer {
             }))
     }
 
-    /// 右側全体。本文かプロジェクトの一覧かメンバーと、その下の付せんの入力欄
+    /// 右側全体。本文かプロジェクトの一覧かメンバーと、その下の付箋の入力欄
     fn render_main(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // 文を選び終わったら、付せんを貼るボタンを出す
+        // 文を選び終わったら、付箋を貼るボタンを出す
         let can_add = self.draft.is_none()
             && self.selecting.is_none()
             && self.note_page().is_some()
@@ -877,7 +877,7 @@ impl Viewer {
                                 .border_color(rgb(self.theme.border))
                                 .bg(rgb(self.theme.sidebar_bg))
                                 .child(
-                                    small_button("add-note", "付せんを貼る", self.theme)
+                                    small_button("add-note", "付箋を貼る", self.theme)
                                         .text_sm()
                                         .text_color(rgb(self.theme.accent))
                                         .py_1()
@@ -1190,7 +1190,7 @@ impl Viewer {
             .py_6()
             .children(back.map(|back| div().flex().pb_2().child(back)));
 
-        // 付せんのファイルでは、外したものを隠す
+        // 付箋のファイルでは、外したものを隠す
         let is_notes = self
             .note_files
             .iter()
@@ -1230,7 +1230,7 @@ impl Viewer {
                         c.child(
                             div()
                                 .text_color(rgb(self.theme.muted))
-                                .child("貼ってある付せんはありません"),
+                                .child("貼ってある付箋はありません"),
                         )
                     })
                     .children(self.render_done_switch(hidden, ctx))
@@ -1251,12 +1251,12 @@ impl Viewer {
         }
     }
 
-    /// 付せんの一覧の下に置く、外したものを出す・隠すボタン。切り替えるものがなければ None
+    /// 付箋の一覧の下に置く、外したものを出す・隠すボタン。切り替えるものがなければ None
     fn render_done_switch(&self, hidden: usize, ctx: &RenderCtx) -> Option<AnyElement> {
         let label = match (self.show_done_notes, hidden) {
-            (true, _) => "外した付せんを隠す".to_string(),
+            (true, _) => "外した付箋を隠す".to_string(),
             (false, 0) => return None,
-            (false, _) => format!("外した付せんも見る（{hidden}枚）"),
+            (false, _) => format!("外した付箋も見る（{hidden}枚）"),
         };
         let button = div()
             .pt_4()
@@ -1786,13 +1786,13 @@ impl Viewer {
         self.selection.map(|s| s.text(&pieces)).unwrap_or_default()
     }
 
-    /// 付せんを貼る先のファイル
+    /// 付箋を貼る先のファイル
     fn note_page(&self) -> Option<&PathBuf> {
         let from_people = || self.people.as_ref().and_then(People::page);
         self.selected.as_ref().or_else(from_people)
     }
 
-    /// 付せんの入力欄を出す。書きかけがあれば、文字は残して、貼る先だけを今選んでいるところに変える
+    /// 付箋の入力欄を出す。書きかけがあれば、文字は残して、貼る先だけを今選んでいるところに変える
     fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let quote = self.selected_text();
         let page = self.note_page().cloned();
@@ -1819,7 +1819,7 @@ impl Viewer {
         }
     }
 
-    /// 付せんをファイルに書いて、入力欄を閉じる
+    /// 付箋をファイルに書いて、入力欄を閉じる
     fn save_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(draft), Some(root)) = (&mut self.draft, &self.root) else {
             return;
@@ -1997,7 +1997,7 @@ impl Render for Viewer {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.end_drag();
-                    // 選び終わったので、付せんのボタンを出す
+                    // 選び終わったので、付箋のボタンを出す
                     cx.notify();
                 }),
             )
@@ -2005,7 +2005,7 @@ impl Render for Viewer {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.end_drag();
-                    // 選び終わったので、付せんのボタンを出す
+                    // 選び終わったので、付箋のボタンを出す
                     cx.notify();
                 }),
             )

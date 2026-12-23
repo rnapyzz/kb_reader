@@ -1,5 +1,5 @@
-//! AIへの付せん。本文の気になったところに貼ったひとことを、1つのファイルにためる。
-//! このアプリが書き込むのは、設定ファイルと、この付せんのファイルだけ。しかも末尾に足すだけで、前の中身は変えない
+//! AIへの付箋。本文の気になったところに貼ったひとことを、1つのファイルにためる。
+//! このアプリが書き込むのは、設定ファイルと、この付箋のファイルだけ。しかも末尾に足すだけで、前の中身は変えない
 
 use std::{
     fs::{OpenOptions, read_to_string},
@@ -9,25 +9,37 @@ use std::{
 
 use crate::markdown::{Block, Marker};
 
-const FILE_NAME: &str = "AIへの付せん.md";
-/// とりあえずのメモ置き場。ここがあれば、付せんもここに置く
+const FILE_NAME: &str = "AIへの付箋.md";
+/// 2026-12-23まで使っていた名前。この名前のファイルがあれば、名前を変えるまで、そのまま使う
+const OLD_NAME: &str = "AIへの付せん.md";
+/// とりあえずのメモ置き場。ここがあれば、付箋もここに置く
 const INBOX: &str = "00_inbox";
-/// 外に出さないフォルダ。この中のページへの付せんは、選んだ文ごと外に出てしまわないように、この中に置く
+/// 外に出さないフォルダ。この中のページへの付箋は、選んだ文ごと外に出てしまわないように、この中に置く
 const PRIVATE: &str = "01-private";
 /// 書き写す文の長さの上限（文字数）。場所が分かれば十分なので、長いものは途中で切る
 const QUOTE_MAX: usize = 300;
 
-const HEADER: &str = "# AIへの付せん\n\n\
-    <!-- アプリで貼った付せんがたまる場所。AIが拾って、終わったものにチェックをつける -->\n\n";
+const HEADER: &str = "# AIへの付箋\n\n\
+    <!-- アプリで貼った付箋がたまる場所。AIが拾って、終わったものにチェックをつける -->\n\n";
 
-/// 付せんを書くファイルと、リンクを書くときの起点になるフォルダ
+/// 付箋を書くファイルと、リンクを書くときの起点になるフォルダ
 #[derive(Debug, PartialEq)]
 struct Place {
     file: PathBuf,
     base: PathBuf,
 }
 
-/// そのページの付せんを、どこに書くか
+/// そのフォルダの、付箋のファイル。2つに分かれないように、前の名前のものしかなければ、それを使う
+fn file_in(dir: &Path) -> PathBuf {
+    let (new, old) = (dir.join(FILE_NAME), dir.join(OLD_NAME));
+    if !new.exists() && old.exists() {
+        old
+    } else {
+        new
+    }
+}
+
+/// そのページの付箋を、どこに書くか
 fn place(page: &Path, root: &Path) -> Place {
     // 外に出さないフォルダの中なら、開いているフォルダがどこでも、その中に置く
     let private = page
@@ -37,7 +49,7 @@ fn place(page: &Path, root: &Path) -> Place {
         .last();
     if let Some(dir) = private {
         return Place {
-            file: dir.join(FILE_NAME),
+            file: file_in(dir),
             base: dir.parent().unwrap_or(dir).to_path_buf(),
         };
     }
@@ -49,17 +61,17 @@ fn place(page: &Path, root: &Path) -> Place {
         .find(|dir| dir.join(INBOX).is_dir());
     match base {
         Some(base) => Place {
-            file: base.join(INBOX).join(FILE_NAME),
+            file: file_in(&base.join(INBOX)),
             base: base.to_path_buf(),
         },
         None => Place {
-            file: root.join(FILE_NAME),
+            file: file_in(root),
             base: root.to_path_buf(),
         },
     }
 }
 
-/// 付せん1枚分の文字。
+/// 付箋1枚分の文字。
 /// ```text
 /// - [ ] ひとこと（[[フォルダ/ページ]]、2026-12-23 14:05）
 ///   > 選んだ文
@@ -79,7 +91,7 @@ fn format_note(link: &str, quote: &str, comment: &str, time: &str) -> String {
     note
 }
 
-/// 付せんを1枚足す
+/// 付箋を1枚足す
 pub fn add(page: &Path, root: &Path, quote: &str, comment: &str, time: &str) -> io::Result<()> {
     let Place { file, base } = place(page, root);
     let link = page
@@ -105,7 +117,7 @@ pub fn add(page: &Path, root: &Path, quote: &str, comment: &str, time: &str) -> 
         .write_all(text.as_bytes())
 }
 
-/// 左の一覧に出す、付せんのファイル
+/// 左の一覧に出す、付箋のファイル
 pub struct NoteFile {
     pub path: PathBuf,
     pub is_private: bool,
@@ -113,11 +125,14 @@ pub struct NoteFile {
     pub open: usize,
 }
 
-/// ファイルの一覧から、付せんのファイルを探す
+/// ファイルの一覧から、付箋のファイルを探す
 pub fn load(files: &[PathBuf]) -> Vec<NoteFile> {
     files
         .iter()
-        .filter(|path| path.file_name().is_some_and(|name| name == FILE_NAME))
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name == FILE_NAME || name == OLD_NAME)
+        })
         .filter_map(|path| {
             let text = read_to_string(path).ok()?;
             Some(NoteFile {
@@ -129,7 +144,7 @@ pub fn load(files: &[PathBuf]) -> Vec<NoteFile> {
         .collect()
 }
 
-/// 付せんのファイルから、外した（チェックのついた）ものを引用ごと除く。残ったものと、除いた枚数を返す。
+/// 付箋のファイルから、外した（チェックのついた）ものを引用ごと除く。残ったものと、除いた枚数を返す。
 /// kept は、この画面で外したばかりの行。押し間違えても戻せるように残す
 pub fn without_done<'a>(blocks: &'a [Block], kept: &[usize]) -> (Vec<&'a Block>, usize) {
     let mut hidden = 0;
@@ -148,7 +163,7 @@ pub fn without_done<'a>(blocks: &'a [Block], kept: &[usize]) -> (Vec<&'a Block>,
                     hidden += usize::from(hiding);
                 }
                 Block::Heading { .. } => hiding = false,
-                // 引用など、付せんの下に書いてあるものは、付せんと一緒にする
+                // 引用など、付箋の下に書いてあるものは、付箋と一緒にする
                 _ => {}
             }
             !hiding
@@ -208,7 +223,21 @@ mod tests {
     }
 
     #[test]
-    fn 付せんの形() {
+    fn 前の名前のファイルがあれば続けて使う() {
+        let sample = Sample::new("old");
+        let page = sample.0.join("kb/a.md");
+        let old = sample.0.join("kb/00_inbox").join(OLD_NAME);
+        write(&old, "- [ ] 前の\n").unwrap();
+        assert_eq!(place(&page, &sample.0).file, old);
+        assert_eq!(load(&[old.clone()]).len(), 1);
+        // 新しい名前に変えたら、そちらを使う
+        let new = old.with_file_name(FILE_NAME);
+        std::fs::rename(&old, &new).unwrap();
+        assert_eq!(place(&page, &sample.0).file, new);
+    }
+
+    #[test]
+    fn 付箋の形() {
         assert_eq!(
             format_note(
                 "a/概要",
@@ -218,7 +247,7 @@ mod tests {
             ),
             "- [ ] ここ 古い（[[a/概要]]、2026-12-23 14:05）\n  > 1行目\n  > 2行目\n"
         );
-        // ページ全体への付せんは、引用なし
+        // ページ全体への付箋は、引用なし
         assert_eq!(
             format_note("a", "", "足して", "t"),
             "- [ ] 足して（[[a]]、t）\n"
@@ -250,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn 外した付せんは引用ごと隠す() {
+    fn 外した付箋は引用ごと隠す() {
         let text = "- [x] 済み（[[a]]、時刻）\n  > 引用1\n- [ ] まだ（[[b]]、時刻）\n  > 引用2\n- [x] 今外した\n  > 引用3\n";
         let doc = crate::markdown::parse(text);
         let just_now = text.find("- [x] 今").unwrap();
