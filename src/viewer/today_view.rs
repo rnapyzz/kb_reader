@@ -2,8 +2,9 @@
 
 use super::people_view::{Tab, big_title, file_row, muted, panel};
 use super::*;
+use crate::meetings;
 use crate::people::{self, days_since};
-use crate::today::{Owner, Promise, Today};
+use crate::today::{Owner, Promise, Source, Today};
 
 /// 約束の期限が、あと何日になったら目立たせるか
 const SOON: i64 = 3;
@@ -15,6 +16,7 @@ impl Viewer {
         Today::collect(
             &people::load(&self.files, today),
             &projects::load(&self.files),
+            &meetings::load(&self.files),
             today,
             |file| self.checked_in(file),
         )
@@ -50,8 +52,7 @@ impl Viewer {
     ) -> impl IntoElement {
         let theme = self.theme;
         let today = Local::now().date_naive();
-        let weekday = ["月", "火", "水", "木", "金", "土", "日"]
-            [today.weekday().num_days_from_monday() as usize];
+        let weekday = weekday(today);
         let notes: usize = self.note_files.iter().map(|file| file.open).sum();
 
         let mut promises = Vec::new();
@@ -135,7 +136,7 @@ impl Viewer {
             )
     }
 
-    /// 約束1つ分。チェックはここからつけられて、名前を押すとその人の1on1の画面が開く
+    /// 約束1つ分。チェックはここからつけられて、名前を押すと、その人の1on1か議事録の画面が開く
     fn render_promise(
         &self,
         promise: &Promise,
@@ -156,7 +157,7 @@ impl Viewer {
                 .when(is_soon, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .child(days_left(date, today).0)
         });
-        let person = promise.person.clone();
+        let source = promise.source.clone();
         div()
             .flex()
             .gap_2()
@@ -183,7 +184,12 @@ impl Viewer {
                     .cursor_pointer()
                     .hover(|s| s.text_color(rgb(theme.strong)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_people(Some((person.clone(), Tab::OneOnOne)));
+                        match &source {
+                            Source::Person(path) => {
+                                this.open_people(Some((path.clone(), Tab::OneOnOne)))
+                            }
+                            Source::Meeting(path) => this.open_meetings(Some(path.clone())),
+                        }
                         cx.notify();
                     }))
                     .child(promise.name.clone()),

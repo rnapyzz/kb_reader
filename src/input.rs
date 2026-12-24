@@ -197,6 +197,12 @@ impl TextInput {
         &self.line.text
     }
 
+    /// 書いた文字を全部消す
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.line = Line::default();
+        cx.notify();
+    }
+
     /// 日本語などを変換している途中か
     pub fn is_composing(&self) -> bool {
         self.line.marked.is_some()

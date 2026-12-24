@@ -227,14 +227,14 @@ impl<'a> Goal<'a> {
 }
 
 /// `2026-12-16（水）` のように、日付で始まる文から日付を読む
-fn leading_date(text: &str) -> Option<NaiveDate> {
+pub fn leading_date(text: &str) -> Option<NaiveDate> {
     NaiveDate::parse_and_remainder(text.trim_start(), "%Y-%m-%d")
         .ok()
         .map(|(date, _)| date)
 }
 
 /// `## 見出し` の下の中身。次の `##` か `#` まで
-fn section<'a>(doc: &'a Document, title: &str) -> Vec<&'a Block> {
+pub fn section<'a>(doc: &'a Document, title: &str) -> Vec<&'a Block> {
     let mut inside = false;
     let mut found = Vec::new();
     for block in &doc.blocks {
@@ -290,10 +290,16 @@ fn keep_items<'a>(
 }
 
 /// チェックがついたものと、ひな形のままの空の項目を除く
-fn open_items<'a>(blocks: Vec<&'a Block>, kept: &[usize]) -> Vec<&'a Block> {
-    keep_items(blocks, |at, marker, text| {
-        (*marker != Marker::Task(true) || kept.contains(&at))
-            && !matches!(text, "" | "自分：" | "相手：")
+pub fn open_items<'a>(blocks: Vec<&'a Block>, kept: &[usize]) -> Vec<&'a Block> {
+    keep_items(written_items(blocks), |at, marker, _| {
+        *marker != Marker::Task(true) || kept.contains(&at)
+    })
+}
+
+/// ひな形のままの空の項目を除く
+pub fn written_items(blocks: Vec<&Block>) -> Vec<&Block> {
+    keep_items(blocks, |_, _, text| {
+        !matches!(text, "" | "自分：" | "相手：")
     })
 }
 

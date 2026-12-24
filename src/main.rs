@@ -10,6 +10,7 @@ mod config;
 mod diagram;
 mod input;
 mod markdown;
+mod meetings;
 mod minimap;
 mod notes;
 mod people;

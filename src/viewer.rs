@@ -1,5 +1,6 @@
 //! ビューワーの画面。左にツリー、右に選んだファイルの本文を出す
 
+mod meetings_view;
 mod people_view;
 mod picture_view;
 mod search_box;
@@ -41,6 +42,7 @@ use crate::selection::{Piece, Position, Selection, word_at};
 use crate::theme::{self, THEMES, Theme};
 use crate::today::Today;
 use crate::tree::{self, Node};
+use meetings_view::Meetings;
 use people_view::{Current, People};
 use picture_view::Zoomed;
 use search_box::SearchBox;
@@ -77,6 +79,7 @@ actions!(
         ShowProjects,
         ShowPeople,
         ShowToday,
+        ShowMeetings,
         ClosePicture,
         NewNote,
         Search,
@@ -100,6 +103,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-1", ShowProjects, None),
         KeyBinding::new("secondary-2", ShowPeople, None),
         KeyBinding::new("secondary-3", ShowToday, None),
+        KeyBinding::new("secondary-4", ShowMeetings, None),
         KeyBinding::new("escape", ClosePicture, None),
         KeyBinding::new("secondary-n", NewNote, None),
         KeyBinding::new("secondary-p", Search, None),
@@ -118,6 +122,7 @@ enum Page {
     Projects,
     People(Option<Current>),
     Today,
+    Meetings(Option<PathBuf>),
     File(PathBuf),
 }
 
@@ -153,6 +158,10 @@ pub struct Viewer {
     people: Option<People>,
     /// 今日の画面。出しているあいだだけ入っている（そのとき selected は None）
     today: Option<Today>,
+    /// 議事録の画面。出しているあいだだけ入っている（そのとき selected は None）
+    meetings: Option<Meetings>,
+    /// 議事録の一覧の絞り込み。議事録を開いて戻っても、文字が残るようにここで持つ
+    meeting_filter: Entity<TextInput>,
     /// 付箋のファイル（あれば）。左の一覧の上に出す
     note_files: Vec<NoteFile>,
     /// 書きかけの付箋。入力欄を出しているあいだだけ入っている
@@ -224,6 +233,10 @@ impl Viewer {
         })
         .detach();
 
+        let meeting_filter =
+            cx.new(|cx| TextInput::new("会議の名前、人、日付、決まったことで絞り込む", cx));
+        cx.observe(&meeting_filter, |_, _, cx| cx.notify()).detach();
+
         let mut viewer = Viewer {
             root: None,
             tree: Vec::new(),
@@ -234,6 +247,8 @@ impl Viewer {
             projects: None,
             people: None,
             today: None,
+            meetings: None,
+            meeting_filter,
             note_files: Vec::new(),
             draft: None,
             search: None,
@@ -283,6 +298,7 @@ impl Viewer {
         self.projects = None;
         self.people = None;
         self.today = None;
+        self.meetings = None;
         self.draft = None;
         self.search = None;
         self.jump = None;
@@ -324,6 +340,14 @@ impl Viewer {
                 self.selecting = None;
             }
             self.today = today;
+        }
+        if let Some(old) = self.meetings.take() {
+            let meetings = old.reload(&self.files);
+            if meetings != old {
+                self.selection = None;
+                self.selecting = None;
+            }
+            self.meetings = Some(meetings);
         }
         // 消えたフォルダは、開いている印も外す
         self.expanded.retain(|dir| dir.is_dir());
@@ -390,6 +414,7 @@ impl Viewer {
         self.projects = None;
         self.people = None;
         self.today = None;
+        self.meetings = None;
         self.notice = None;
         self.checked.clear();
         self.show_done_notes = false;
@@ -417,6 +442,8 @@ impl Viewer {
             self.history.push(Page::People(people.current.clone()));
         } else if self.today.is_some() {
             self.history.push(Page::Today);
+        } else if let Some(meetings) = &self.meetings {
+            self.history.push(Page::Meetings(meetings.current.clone()));
         } else if let Some(path) = self.selected.take() {
             self.history.push(Page::File(path));
         }
@@ -432,6 +459,7 @@ impl Viewer {
             Some(Page::Projects) => self.show_projects(),
             Some(Page::People(current)) => self.show_people(current),
             Some(Page::Today) => self.show_today(),
+            Some(Page::Meetings(current)) => self.show_meetings(current),
             None => {}
         }
     }
@@ -630,6 +658,7 @@ impl Viewer {
             .child(self.render_today_link(cx))
             .child(self.render_projects_link(cx))
             .child(self.render_people_link(cx))
+            .child(self.render_meetings_link(cx))
             .children(self.render_note_links(cx))
             // 下：ツリー
             .child(self.render_tree(cx))
@@ -1195,6 +1224,11 @@ impl Viewer {
         if let Some(people) = &self.people {
             return self
                 .render_people(people, back, &ctx, cx)
+                .into_any_element();
+        }
+        if let Some(meetings) = &self.meetings {
+            return self
+                .render_meetings(meetings, back, &ctx, cx)
                 .into_any_element();
         }
 
@@ -1859,7 +1893,9 @@ impl Viewer {
     /// 付箋を貼る先のファイル
     fn note_page(&self) -> Option<&PathBuf> {
         let from_people = || self.people.as_ref().and_then(People::page);
-        self.selected.as_ref().or_else(from_people)
+        let from_meetings = || self.meetings.as_ref()?.current.as_ref();
+        let page = self.selected.as_ref().or_else(from_people);
+        page.or_else(from_meetings)
     }
 
     /// 付箋の入力欄を出す。書きかけがあれば、文字は残して、貼る先だけを今選んでいるところに変える
@@ -2014,6 +2050,11 @@ impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 文字の大きさ。rem（文字の大きさの基準）を変えると、画面全体が一緒に大きくなる
         window.set_rem_size(px(16. * self.zoom));
+        // 絞り込みの欄が画面から消えたのに、キーがそこに届いたままだと、どのキーも効かなくなる
+        let shows_filter = self.meetings.as_ref().is_some_and(|m| m.current.is_none());
+        if !shows_filter && self.meeting_filter.read(cx).focus_handle.is_focused(window) {
+            self.focus_handle.focus(window);
+        }
 
         let base = div()
             .size_full()
@@ -2102,6 +2143,10 @@ impl Render for Viewer {
             }))
             .on_action(cx.listener(|this, _: &ShowToday, _, cx| {
                 this.open_today();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ShowMeetings, _, cx| {
+                this.open_meetings(None);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ClosePicture, _, cx| {
@@ -2371,6 +2416,11 @@ fn link_row(
             d.bg(rgb(theme.selected_bg)).text_color(rgb(theme.strong))
         })
         .hover(|s| s.bg(rgb(theme.hover_bg)))
+}
+
+/// 曜日の1文字
+fn weekday(date: NaiveDate) -> &'static str {
+    ["月", "火", "水", "木", "金", "土", "日"][date.weekday().num_days_from_monday() as usize]
 }
 
 /// 小さな文字のボタン

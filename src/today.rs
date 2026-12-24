@@ -1,4 +1,4 @@
-//! 朝に見る「今日」の画面に出すものを、メンバーとプロジェクトのファイルから集める。
+//! 朝に見る「今日」の画面に出すものを、メンバーとプロジェクトと議事録のファイルから集める。
 //! 人ごと、プロジェクトごとに開かなくても、落としたくないものが1枚で見えるようにする
 
 use std::path::{Path, PathBuf};
@@ -7,13 +7,14 @@ use chrono::{Datelike, NaiveDate};
 
 use crate::{
     markdown::{Block, Marker},
+    meetings::Minutes,
     people::Person,
     projects::{Deadline, Project, days_left},
 };
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Today {
-    /// 自分が約束したこと。全員分を、期限の近い順に
+    /// 自分が約束したこと。全員分と、会議での自分の宿題を、期限の近い順に
     pub mine: Vec<Promise>,
     /// 相手が約束したこと
     pub theirs: Vec<Promise>,
@@ -26,10 +27,10 @@ pub struct Today {
 /// 約束1つ分
 #[derive(Debug, PartialEq)]
 pub struct Promise {
+    /// 相手の名前か、会議の名前
     pub name: String,
-    /// その人の `プロフィール.md`
-    pub person: PathBuf,
-    /// 書いてある `1on1.md` と、その行の始まり。チェックを書き換えるときに使う
+    pub source: Source,
+    /// 書いてあるファイルと、その行の始まり。チェックを書き換えるときに使う
     pub file: PathBuf,
     pub at: usize,
     /// ファイルに書いてあるとおりの文
@@ -39,6 +40,15 @@ pub struct Promise {
     pub done: bool,
     /// 「12/25まで」から読んだ期限
     pub due: Option<NaiveDate>,
+}
+
+/// どこで約束したか。名前を押したときに開く
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    /// その人の `プロフィール.md`
+    Person(PathBuf),
+    /// 議事録
+    Meeting(PathBuf),
 }
 
 /// 期限が近いもの1つ分
@@ -71,6 +81,7 @@ impl Today {
     pub fn collect(
         people: &[Person],
         projects: &[Project],
+        meetings: &[Minutes],
         today: NaiveDate,
         kept: impl Fn(&Path) -> Vec<usize>,
     ) -> Self {
@@ -78,7 +89,9 @@ impl Today {
         for person in people {
             if let Some((file, _)) = &person.record {
                 for block in person.promises(&kept(file)) {
-                    let Some((promise, is_mine)) = promise(person, file, block, today) else {
+                    let source = Source::Person(person.path.clone());
+                    let found_one = promise(&person.name, source, file, block, today);
+                    let Some((promise, is_mine)) = found_one else {
                         continue;
                     };
                     if is_mine {
@@ -105,6 +118,19 @@ impl Today {
                     person: person.path.clone(),
                     last: person.last(today),
                 });
+            }
+        }
+        // 会議の宿題は、自分の分だけ。ほかの人の分は、議事録の画面で見る
+        for minutes in meetings {
+            let file = &minutes.path;
+            for block in minutes.open_homework(&kept(file)) {
+                let source = Source::Meeting(file.clone());
+                let found_one = promise(&minutes.title, source, file, block, today);
+                found.mine.extend(
+                    found_one
+                        .map(|(promise, _)| promise)
+                        .filter(|promise| minutes.is_mine(&promise.text)),
+                );
             }
         }
         for project in projects.iter().filter(|p| p.is_active()) {
@@ -136,7 +162,8 @@ impl Today {
 
 /// 約束の行を読む。自分の約束なら true。だれのか書いていないものは、落とさないように自分のほうに入れる
 fn promise(
-    person: &Person,
+    name: &str,
+    source: Source,
     file: &Path,
     block: &Block,
     today: NaiveDate,
@@ -161,8 +188,8 @@ fn promise(
         _ => (text.as_str(), true),
     };
     let promise = Promise {
-        name: person.name.clone(),
-        person: person.path.clone(),
+        name: name.to_string(),
+        source,
         file: file.to_path_buf(),
         at: *at,
         text: text.clone(),
@@ -250,7 +277,7 @@ mod tests {
                 "## 約束したこと\n- [ ] だれか不明（12/28まで）\n- [ ] 自分：先（12/24まで）\n",
             ),
         ];
-        let found = Today::collect(&people, &[], today, |_| Vec::new());
+        let found = Today::collect(&people, &[], &[], today, |_| Vec::new());
         let shown: Vec<&str> = found.mine.iter().map(|p| p.shown.as_str()).collect();
         assert_eq!(
             shown,
@@ -264,11 +291,23 @@ mod tests {
     }
 
     #[test]
+    fn 会議の宿題は自分の分だけを出す() {
+        let text = "---\n種類: 議事録\n会議: 定例\n出た人: 甲さん\n---\n## 宿題\n\
+            - [ ] 自分：頼む（12/28まで）\n- [ ] 甲：作る\n- [x] 自分：済み\n- [ ] だれか不明\n";
+        let minutes = Minutes::new(Path::new("議事録/a.md"), parse(text)).unwrap();
+        let found = Today::collect(&[], &[], &[minutes], day("2026-12-23"), |_| Vec::new());
+        let shown: Vec<&str> = found.mine.iter().map(|p| p.shown.as_str()).collect();
+        assert_eq!(shown, ["頼む（12/28まで）", "だれか不明"]);
+        assert_eq!(found.mine[0].name, "定例");
+        assert!(found.theirs.is_empty());
+    }
+
+    #[test]
     fn 期限が近くて終わっていない目標だけを出す() {
         let goals = "## 目標\n### 近い\n- 期限：2026-12-31\n- [ ] a\n### 済み\n- 期限：2026-12-31\n- [x] a\n\
             ### 遠い\n- 期限：2027-03-31\n### 過ぎた\n- 期限：2026-12-01\n";
         let people = [person("甲", goals, "")];
-        let found = Today::collect(&people, &[], day("2026-12-23"), |_| Vec::new());
+        let found = Today::collect(&people, &[], &[], day("2026-12-23"), |_| Vec::new());
         let titles: Vec<&str> = found.deadlines.iter().map(|n| n.title.as_str()).collect();
         assert_eq!(titles, ["過ぎた", "近い"]);
         assert!(!found.is_empty());

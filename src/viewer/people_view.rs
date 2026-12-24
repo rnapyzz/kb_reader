@@ -447,7 +447,7 @@ impl Viewer {
     }
 
     /// 抜き出したブロックを並べる。1つもなければ、代わりのことばを出す
-    fn blocks_or(&self, blocks: &[&Block], empty: &'static str, ctx: &RenderCtx) -> Div {
+    pub(super) fn blocks_or(&self, blocks: &[&Block], empty: &'static str, ctx: &RenderCtx) -> Div {
         if blocks.is_empty() {
             return div().when(!empty.is_empty(), |d| d.child(muted(empty, self.theme)));
         }
