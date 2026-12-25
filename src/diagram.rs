@@ -81,14 +81,7 @@ fn enlarge(svg: &str) -> Option<(String, f32)> {
 fn svg(source: &str, theme: &Theme) -> Option<String> {
     let color = |value: u32| format!("#{value:06x}").into();
     // 円グラフなどの塗り分けは、部品が持っている配色を、背景の明るさに合わせて使う
-    let is_dark = theme
-        .bg
-        .to_be_bytes()
-        .iter()
-        .map(|&c| c as u32)
-        .sum::<u32>()
-        < 0x80 * 3;
-    let base = if is_dark {
+    let base = if theme.is_dark() {
         mermaid_svg::Theme::dark()
     } else {
         mermaid_svg::Theme::default_theme()

@@ -4,6 +4,7 @@ mod meetings_view;
 mod people_view;
 mod picture_view;
 mod search_box;
+mod settings_view;
 mod today_view;
 
 use std::{
@@ -85,7 +86,7 @@ actions!(
         NewNote,
         Search,
         Reload,
-        ToggleThemes,
+        ToggleSettings,
         ToggleMinimap,
         ToggleSidebar,
         Copy,
@@ -109,7 +110,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-n", NewNote, None),
         KeyBinding::new("secondary-p", Search, None),
         KeyBinding::new("secondary-r", Reload, None),
-        KeyBinding::new("secondary-t", ToggleThemes, None),
+        KeyBinding::new("secondary-,", ToggleSettings, None),
+        // 前からのキー。テーマも設定の中にあるので、同じところを開く
+        KeyBinding::new("secondary-t", ToggleSettings, None),
         KeyBinding::new("secondary-b", ToggleSidebar, None),
         KeyBinding::new("secondary-c", Copy, None),
         KeyBinding::new("secondary-a", SelectAll, None),
@@ -206,8 +209,8 @@ pub struct Viewer {
     selecting: Option<Task<()>>,
     /// ドラッグ中の、最後のマウスの場所
     mouse: Point<Pixels>,
-    /// テーマの一覧を開いているか
-    themes_open: bool,
+    /// 設定の窓を開いているか
+    settings_open: bool,
     /// 描き終わった図。中身とテーマごとに覚えておき、画面を描くたびに作り直さない
     pictures: RefCell<HashMap<(String, &'static str), Option<Picture>>>,
     rasterize: Rasterize,
@@ -277,7 +280,7 @@ impl Viewer {
             selection: None,
             selecting: None,
             mouse: Point::default(),
-            themes_open: false,
+            settings_open: false,
             pictures: RefCell::default(),
             rasterize: diagram::rasterizer(cx),
             photos: RefCell::default(),
@@ -612,7 +615,7 @@ impl Viewer {
             .bg(rgb(self.theme.sidebar_bg))
             .border_r_1()
             .border_color(rgb(self.theme.border))
-            // 上：開いているフォルダの名前と、文字の大きさのボタンと、変えるボタン
+            // 上：開いているフォルダの名前と、変えるボタンと、一覧を閉じるボタン
             .child(
                 div()
                     .flex()
@@ -630,22 +633,6 @@ impl Viewer {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(self.theme.strong))
                             .child(folder_name),
-                    )
-                    .child(
-                        small_button("zoom-out", "A−", self.theme).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.set_zoom(this.zoom - 0.1);
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        small_button("zoom-in", "A+", self.theme).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.set_zoom(this.zoom + 0.1);
-                                cx.notify();
-                            },
-                        )),
                     )
                     .child(
                         small_button("change-folder", "変える", self.theme)
@@ -668,8 +655,8 @@ impl Viewer {
             .children(self.render_note_links(cx))
             // 下：ツリー
             .child(self.render_tree(cx))
-            // いちばん下：テーマ
-            .child(self.render_themes(cx))
+            // いちばん下：設定
+            .child(self.render_settings_link(cx))
             .child(self.render_sidebar_edge(cx))
     }
 
@@ -696,71 +683,6 @@ impl Viewer {
                     this.sidebar_grab = true;
                     cx.notify();
                 }),
-            )
-    }
-
-    /// 今のテーマの名前。押すと、その上に一覧が開く。
-    /// 選んでも一覧は閉じないので、見比べながら選べる
-    fn render_themes(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let list = THEMES.iter().map(|theme| {
-            let is_current = theme.id == self.theme.id;
-            div()
-                .id(theme.id)
-                .flex()
-                .items_center()
-                .gap_2()
-                .mx_1()
-                .px_2()
-                .py(rems(0.2))
-                .rounded_md()
-                .cursor_pointer()
-                .when(is_current, |d| {
-                    d.bg(rgb(self.theme.selected_bg))
-                        .text_color(rgb(self.theme.strong))
-                })
-                .hover(|s| s.bg(rgb(self.theme.hover_bg)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_theme(theme);
-                    cx.notify();
-                }))
-                .child(swatch(theme))
-                .child(theme.name)
-        });
-
-        div()
-            .flex_none()
-            .border_t_1()
-            .border_color(rgb(self.theme.border))
-            .text_sm()
-            .when(self.themes_open, |d| {
-                d.child(
-                    div()
-                        .id("theme-list")
-                        // 小さいウィンドウや大きい文字でも、ツリーを全部は隠さない
-                        .max_h(rems(18.))
-                        .overflow_y_scroll()
-                        .py_1()
-                        .children(list),
-                )
-            })
-            .child(
-                div()
-                    .id("themes")
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .cursor_pointer()
-                    .text_color(rgb(self.theme.muted))
-                    .hover(|s| s.bg(rgb(self.theme.hover_bg)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.themes_open = !this.themes_open;
-                        cx.notify();
-                    }))
-                    .child(swatch(self.theme))
-                    .child(div().flex_1().child(self.theme.name))
-                    .child(if self.themes_open { "▾" } else { "▴" }),
             )
     }
 
@@ -2153,8 +2075,8 @@ impl Render for Viewer {
                 this.reload();
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ToggleThemes, _, cx| {
-                this.themes_open = !this.themes_open;
+            .on_action(cx.listener(|this, _: &ToggleSettings, window, cx| {
+                this.toggle_settings(window, cx);
                 cx.notify();
             }))
             // ミニマップをつかんだときや文字を選んでいるとき、外にはみ出しても続けられるように、画面全体で受け取る
@@ -2219,8 +2141,13 @@ impl Render for Viewer {
                 this.open_meetings(None);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ClosePicture, _, cx| {
-                this.zoomed = None;
+            .on_action(cx.listener(|this, _: &ClosePicture, window, cx| {
+                // 重なっているときは、手前の設定から閉じる
+                if this.settings_open {
+                    this.close_settings(window, cx);
+                } else {
+                    this.zoomed = None;
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &NewNote, window, cx| {
@@ -2268,6 +2195,7 @@ impl Render for Viewer {
                 ))
             })
             .children(self.zoomed.as_ref().map(|z| self.render_zoomed(z, cx)))
+            .when(self.settings_open, |d| d.child(self.render_settings(cx)))
             .children(self.search.as_ref().map(|s| self.render_search(s, cx)))
     }
 }

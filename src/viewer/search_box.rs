@@ -27,6 +27,7 @@ impl Viewer {
             self.close_search(window, cx);
             return;
         }
+        self.settings_open = false;
         let index = Index::load(&self.files);
         let input = cx.new(|cx| TextInput::new("ページの名前や、本文のことば", cx));
         input.read(cx).focus_handle.focus(window);
@@ -56,6 +57,11 @@ impl Viewer {
     /// 窓を閉じる。書きかけの付箋があれば、そこに戻る
     pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search = None;
+        self.focus_back(window, cx);
+    }
+
+    /// 窓を閉じたあとの、キーの行き先。付箋を書きかけなら、その続きに戻す
+    pub(super) fn focus_back(&self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.draft {
             Some(draft) => draft.input.read(cx).focus_handle.focus(window),
             None => self.focus_handle.focus(window),

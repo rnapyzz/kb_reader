@@ -34,10 +34,18 @@ pub struct Theme {
     pub code_text: u32,
 }
 
+impl Theme {
+    /// 背景が暗いテーマか
+    pub fn is_dark(&self) -> bool {
+        let channels = self.bg.to_be_bytes();
+        channels.iter().map(|&c| c as u32).sum::<u32>() < 0x80 * 3
+    }
+}
+
 /// 選べるテーマ。先頭が、まだ何も選んでいないときのテーマ。
 /// もとの配色をもとに、薄い文字だけは、読みやすいように少し濃淡を変えたものがある
 pub static THEMES: &[Theme] = &[
-    // ---- 暗いテーマ ----
+    // ---- 暗いテーマ。この3つだけにする ----
     Theme {
         id: "vscode-dark",
         name: "VS Code Dark",
@@ -53,22 +61,6 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0x37373d,
         code_bg: 0x2a2a2a,
         code_text: 0xce9178,
-    },
-    Theme {
-        id: "nightfox",
-        name: "Nightfox",
-        bg: 0x192330,
-        sidebar_bg: 0x131a24,
-        border: 0x29394f,
-        text: 0xcdcecf,
-        strong: 0xe4e4e5,
-        heading: 0x9d79d6,
-        muted: 0x8494a8,
-        accent: 0x719cd6,
-        hover_bg: 0x212e3f,
-        selected_bg: 0x2b3b51,
-        code_bg: 0x212e3f,
-        code_text: 0xf4a261,
     },
     Theme {
         id: "dracula",
@@ -101,22 +93,6 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0x0d4654,
         code_bg: 0x073642,
         code_text: 0x2aa198,
-    },
-    Theme {
-        id: "github-dark",
-        name: "GitHub Dark",
-        bg: 0x0d1117,
-        sidebar_bg: 0x010409,
-        border: 0x30363d,
-        text: 0xe6edf3,
-        strong: 0xffffff,
-        heading: 0xffffff,
-        muted: 0x8b949e,
-        accent: 0x58a6ff,
-        hover_bg: 0x161b22,
-        selected_bg: 0x21262d,
-        code_bg: 0x1f242c,
-        code_text: 0xa5d6ff,
     },
     // ---- 明るいテーマ ----
     Theme {
@@ -183,6 +159,71 @@ pub static THEMES: &[Theme] = &[
         code_bg: 0xeff1f3,
         code_text: 0x0a3069,
     },
+    // ---- 落ち着いた明るいテーマ。真っ白と真っ黒を避け、長く読んでも疲れにくくする ----
+    Theme {
+        id: "paper",
+        name: "Paper",
+        bg: 0xfafaf7,
+        sidebar_bg: 0xf0f0eb,
+        border: 0xdcdcd4,
+        text: 0x33353a,
+        strong: 0x17181b,
+        heading: 0x2f4a6b,
+        muted: 0x62656b,
+        accent: 0x2d6293,
+        hover_bg: 0xe6e6df,
+        selected_bg: 0xd6dee6,
+        code_bg: 0xefefe9,
+        code_text: 0x8a4b2a,
+    },
+    Theme {
+        id: "linen",
+        name: "Linen",
+        bg: 0xfaf6ec,
+        sidebar_bg: 0xf1ebdc,
+        border: 0xded5c0,
+        text: 0x3b3a36,
+        strong: 0x1f1e1b,
+        heading: 0x34506b,
+        muted: 0x68635a,
+        accent: 0x2f6680,
+        hover_bg: 0xe8e0cd,
+        selected_bg: 0xdcd8c4,
+        code_bg: 0xf1ebdd,
+        code_text: 0x8a4a32,
+    },
+    Theme {
+        id: "sage",
+        name: "Sage",
+        bg: 0xf6f8f4,
+        sidebar_bg: 0xe8ede4,
+        border: 0xd0d9ca,
+        text: 0x323b34,
+        strong: 0x18201a,
+        heading: 0x3a6149,
+        muted: 0x5b675d,
+        accent: 0x2c6a62,
+        hover_bg: 0xdee6d9,
+        selected_bg: 0xcbdac8,
+        code_bg: 0xeaefe6,
+        code_text: 0x7a5128,
+    },
+    Theme {
+        id: "fog",
+        name: "Fog",
+        bg: 0xf5f7f9,
+        sidebar_bg: 0xe8ecf0,
+        border: 0xd0d7de,
+        text: 0x2f3842,
+        strong: 0x151b22,
+        heading: 0x3a5676,
+        muted: 0x5a6672,
+        accent: 0x33658a,
+        hover_bg: 0xdde3e9,
+        selected_bg: 0xcbd8e4,
+        code_bg: 0xe9edf1,
+        code_text: 0x6b4f7d,
+    },
     // ---- やわらかい色のテーマ ----
     Theme {
         id: "strawberry-milk",
@@ -215,38 +256,6 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0xdccbf5,
         code_bg: 0xf2ebfc,
         code_text: 0x7a3fa8,
-    },
-    Theme {
-        id: "night-berry",
-        name: "Night Berry",
-        bg: 0x2a1c28,
-        sidebar_bg: 0x221620,
-        border: 0x4a3245,
-        text: 0xf3dfe8,
-        strong: 0xfff5f9,
-        heading: 0xff9ec4,
-        muted: 0xb897a9,
-        accent: 0xd9a8ff,
-        hover_bg: 0x38263a,
-        selected_bg: 0x54344d,
-        code_bg: 0x362433,
-        code_text: 0xffb59e,
-    },
-    Theme {
-        id: "choco-mint",
-        name: "Choco Mint",
-        bg: 0x2b1d18,
-        sidebar_bg: 0x221612,
-        border: 0x4d382f,
-        text: 0xeee3da,
-        strong: 0xffffff,
-        heading: 0x8fe3c8,
-        muted: 0xb39c8f,
-        accent: 0x5fd0b0,
-        hover_bg: 0x3a2922,
-        selected_bg: 0x2f5548,
-        code_bg: 0x38271f,
-        code_text: 0xf0b48a,
     },
     Theme {
         id: "greige",
