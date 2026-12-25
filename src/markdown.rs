@@ -293,9 +293,104 @@ pub enum Inline {
     Code,
     /// リンク。中身は飛び先（`[[ページ]]` のページ名や、`[文字](URL)` のURL）
     Link(String),
+    /// 画像。文字のほうには、表示できないときに出すことばが入る
+    Image(Embed),
 }
 
-/// 行の中の `**太字**`、`` `コード` ``、`[[リンク]]`、`[文字](URL)` を読む。
+/// ページに貼った画像。`![[画像.png]]` か `![説明](画像.png)`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Embed {
+    /// 書いてあるままの文字
+    pub src: String,
+    pub target: String,
+    /// `![[ ]]` の書き方か。こちらは、どのフォルダにあっても名前で探す
+    pub wiki: bool,
+    /// `|300` と書いてある幅
+    pub width: Option<f32>,
+}
+
+/// `![[ ]]` のうち、画像とみなす名前の終わり。ほかはページの埋め込みなので、リンクとして出す
+const IMAGES: [&str; 8] = [
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif",
+];
+
+/// rest が画像の書き方で始まっていれば、画像と、表示できないときに出すことばを返す
+fn image(rest: &str) -> Option<(Embed, String)> {
+    // `300` か `300x200` なら幅
+    let size = |text: &str| -> Option<f32> {
+        let width = text.split('x').next()?.trim().parse::<u32>().ok()?;
+        (width > 0).then_some(width as f32)
+    };
+    if let Some(r) = rest.strip_prefix("![[") {
+        let inner = &r[..r.find("]]")?];
+        let (target, option) = inner.split_once('|').unwrap_or((inner, ""));
+        let target = target.trim();
+        let name = target.to_lowercase();
+        if !IMAGES.iter().any(|end| name.ends_with(end)) {
+            return None;
+        }
+        let embed = Embed {
+            src: rest[..inner.len() + 5].to_string(),
+            target: target.to_string(),
+            wiki: true,
+            width: size(option.rsplit('|').next()?),
+        };
+        return Some((embed, format!("画像：{}", short(target))));
+    }
+
+    let r = rest.strip_prefix("![")?;
+    let (alt, r) = r.split_once("](")?;
+    // `画像 (1).png` のように、名前にかっこが入っていることがある
+    let mut depth = 0;
+    let end = r.find(|c| {
+        depth += match c {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+        };
+        depth < 0
+    })?;
+    let inner = r[..end].trim();
+    let target = match inner.strip_prefix('<').and_then(|t| t.split_once('>')) {
+        Some((target, _)) => target,
+        // 後ろの `"題"` は外す
+        None => inner.split(" \"").next()?.trim(),
+    };
+    let (alt, width) = match alt.rsplit_once('|') {
+        Some((text, option)) if size(option).is_some() => (text, size(option)),
+        _ => (alt, None),
+    };
+    let embed = Embed {
+        src: rest[..rest.len() - r.len() + end + 1].to_string(),
+        target: target.to_string(),
+        wiki: false,
+        width,
+    };
+    let shown = match alt.trim() {
+        "" => format!("画像：{}", short(target)),
+        alt => format!("画像：{alt}（{}）", short(target)),
+    };
+    Some((embed, shown))
+}
+
+/// 長すぎる名前（画像の中身をそのまま書いたものなど）は、途中で切る
+fn short(target: &str) -> String {
+    match target.char_indices().nth(100) {
+        Some((end, _)) => format!("{}…", &target[..end]),
+        None => target.to_string(),
+    }
+}
+
+/// index 番目の装飾を、文字ごと取りのぞく。後ろの装飾の場所もずらす
+pub fn cut(text: &mut String, spans: &mut Vec<(Range<usize>, Inline)>, index: usize) {
+    let (range, _) = spans.remove(index);
+    for (later, _) in &mut spans[index..] {
+        *later = later.start - range.len()..later.end - range.len();
+    }
+    text.replace_range(range, "");
+}
+
+/// 行の中の `**太字**`、`` `コード` ``、`[[リンク]]`、`[文字](URL)`、画像を読む。
 /// 記号を取りのぞいた文字列と、「どこからどこまでが何の装飾か」の一覧を返す
 pub fn inline(src: &str) -> (String, Vec<(Range<usize>, Inline)>) {
     let mut out = String::new();
@@ -325,6 +420,11 @@ pub fn inline(src: &str) -> (String, Vec<(Range<usize>, Inline)>) {
                 rest = &r[end + 1..];
                 continue;
             }
+        }
+        if let Some((embed, shown)) = image(rest) {
+            rest = &rest[embed.src.len()..];
+            push(&mut out, &shown, Inline::Image(embed));
+            continue;
         }
         if let Some(r) = rest.strip_prefix("[[") {
             if let Some(end) = r.find("]]") {
@@ -416,5 +516,45 @@ mod tests {
             ]
         );
         assert_eq!(&text[spans[0].0.clone()], "太字");
+    }
+
+    #[test]
+    fn 行の中の画像() {
+        let src = "前![[a/図.png|300]]と![説明|20x10](図 (1).png)と`![[b.png]]`";
+        let (mut text, mut spans) = inline(src);
+        assert_eq!(
+            text,
+            "前画像：a/図.pngと画像：説明（図 (1).png）と![[b.png]]"
+        );
+        let embeds: Vec<(String, String, Option<f32>)> = spans
+            .iter()
+            .filter_map(|(_, kind)| match kind {
+                Inline::Image(e) => Some((e.src.clone(), e.target.clone(), e.width)),
+                _ => None,
+            })
+            .collect();
+        let expected = [
+            ("![[a/図.png|300]]", "a/図.png", Some(300.)),
+            ("![説明|20x10](図 (1).png)", "図 (1).png", Some(20.)),
+        ]
+        .map(|(src, target, width)| (src.to_string(), target.to_string(), width));
+        assert_eq!(embeds, expected);
+
+        // 表示できた画像を取りのぞいても、後ろの装飾の場所が合う
+        cut(&mut text, &mut spans, 0);
+        cut(&mut text, &mut spans, 0);
+        assert_eq!(text, "前とと![[b.png]]");
+        assert_eq!(&text[spans[0].0.clone()], "![[b.png]]");
+    }
+
+    #[test]
+    fn 画像でないものは今までどおり() {
+        let (text, spans) = inline("![[ページ]]");
+        assert_eq!(text, "!ページ");
+        assert_eq!(spans[0].1, Inline::Link("ページ".to_string()));
+        assert_eq!(inline("やった![").0, "やった![");
+        // 中身をそのまま書いた画像で、画面が埋まらないようにする
+        let long = format!("![](data:image/png;base64,{})", "A".repeat(5000));
+        assert!(inline(&long).0.chars().count() < 120);
     }
 }

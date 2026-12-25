@@ -1,4 +1,4 @@
-//! 図の見せ方。ページでは全体が見えるように縮め、押すとウィンドウいっぱいに大きく出す
+//! 図と画像の見せ方。ページでは全体が見えるように縮め、押すとウィンドウいっぱいに大きく出す
 
 use super::*;
 
@@ -14,15 +14,21 @@ pub(super) struct Zoomed {
 }
 
 impl Viewer {
-    /// ページの中の図。いつも全体が見えるように、本文の幅まで縮める
-    pub(super) fn render_picture(&self, picture: Picture, ctx: &RenderCtx) -> AnyElement {
-        let width = picture.width / 16.;
+    /// ページの中の図や画像。いつも全体が見えるように、本文の幅まで縮める。
+    /// width は、書いてある幅（なければ、もとの大きさ）
+    pub(super) fn render_picture(
+        &self,
+        picture: Picture,
+        width: Option<f32>,
+        ctx: &RenderCtx,
+    ) -> AnyElement {
+        let width = width.unwrap_or(picture.width) / 16.;
         let image = img(picture.image.clone()).w(rems(width)).max_w_full();
         let hint = (width > WIDE).then(|| {
             div()
                 .text_xs()
                 .text_color(rgb(self.theme.muted))
-                .child("図を押すと大きく見られます")
+                .child("押すと大きく見られます")
         });
         let frame = div().my_3().child(image).children(hint);
         if ctx.mini {
@@ -76,7 +82,7 @@ impl Viewer {
                     .border_color(rgb(theme.border))
                     .text_sm()
                     .text_color(rgb(theme.muted))
-                    .child("はみ出している分は、図をつかむと動かせます")
+                    .child("はみ出している分は、つかむと動かせます")
                     .child(
                         small_button("close-picture", "閉じる（Esc）", theme).on_click(
                             cx.listener(|this, _, _, cx| {

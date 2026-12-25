@@ -14,6 +14,7 @@ mod meetings;
 mod minimap;
 mod notes;
 mod people;
+mod photo;
 mod projects;
 mod search;
 mod selection;

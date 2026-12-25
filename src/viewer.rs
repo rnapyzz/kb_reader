@@ -33,9 +33,10 @@ use crate::config::Config;
 use crate::diagram::{self, Picture, Rasterize};
 
 use crate::input::{Cancel, Submit, TextInput};
-use crate::markdown::{self, Block, Document, Inline, Marker};
+use crate::markdown::{self, Block, Document, Embed, Inline, Marker};
 use crate::minimap::Geometry;
 use crate::notes::{self, NoteFile};
+use crate::photo::Photos;
 use crate::projects::{self, Deadline, Project, days_ago, days_left};
 use crate::search::Found;
 use crate::selection::{Piece, Position, Selection, word_at};
@@ -210,6 +211,8 @@ pub struct Viewer {
     /// 描き終わった図。中身とテーマごとに覚えておき、画面を描くたびに作り直さない
     pictures: RefCell<HashMap<(String, &'static str), Option<Picture>>>,
     rasterize: Rasterize,
+    /// 今のページに貼ってある画像
+    photos: RefCell<Photos>,
     /// 大きく出している図
     zoomed: Option<Zoomed>,
     /// キー操作を受け取るための印。これが当たっている要素にキーが届く
@@ -277,6 +280,7 @@ impl Viewer {
             themes_open: false,
             pictures: RefCell::default(),
             rasterize: diagram::rasterizer(cx),
+            photos: RefCell::default(),
             zoomed: None,
             focus_handle: cx.focus_handle(),
         };
@@ -318,6 +322,7 @@ impl Viewer {
         let Some(root) = self.root.clone() else {
             return;
         };
+        self.photos.get_mut().refresh();
         self.tree = tree::load(&root);
         self.files = tree::all_files(&self.tree);
         self.note_files = notes::load(&self.files);
@@ -411,6 +416,7 @@ impl Viewer {
         self.selected = None;
         self.document = None;
         self.zoomed = None;
+        self.photos.get_mut().clear();
         self.projects = None;
         self.people = None;
         self.today = None;
@@ -1382,7 +1388,7 @@ impl Viewer {
             viewer: cx.entity().downgrade(),
             next_id: Cell::new(0),
             mini: true,
-            file: RefCell::default(),
+            file: RefCell::new(self.selected.clone()),
         };
         // 「戻る」ボタンの分の高さをそろえるために、押せない文字を置く
         let back =
@@ -1608,7 +1614,7 @@ impl Viewer {
                 .into_any_element(),
             Block::Code { lang, lines } => {
                 if let Some(picture) = self.picture(lang, lines) {
-                    return self.render_picture(picture, ctx);
+                    return self.render_picture(picture, None, ctx);
                 }
                 div()
                     .my_2()
@@ -1983,8 +1989,64 @@ impl Viewer {
         before: &'static str,
         prefix: String,
     ) -> AnyElement {
-        let (text, spans) = markdown::inline(src);
+        let (mut text, mut spans) = markdown::inline(src);
 
+        // 表示できる画像は、文字から外して、行の上か下に出す。
+        // 表示できないものは、名前の文字のまま残る
+        let mut above = Vec::new();
+        let mut below = Vec::new();
+        let mut copied = String::new();
+        let mut i = 0;
+        while i < spans.len() {
+            let (range, kind) = &spans[i];
+            let shown = match kind {
+                Inline::Image(embed) => self.photo(embed, ctx).map(|p| (p, embed.clone())),
+                _ => None,
+            };
+            let Some((picture, embed)) = shown else {
+                i += 1;
+                continue;
+            };
+            let first = text[..range.start].trim().is_empty();
+            let side = if first { &mut above } else { &mut below };
+            side.push(self.render_picture(picture, embed.width, ctx));
+            // コピーしたときは、書いてあるままの文字にする
+            copied += &embed.src;
+            markdown::cut(&mut text, &mut spans, i);
+        }
+        if !copied.is_empty() {
+            let only = text.trim().is_empty();
+            if only {
+                text.clear();
+                spans.clear();
+            }
+            let words = self.styled_text(text, spans, ctx, before, prefix + &copied);
+            return div()
+                .children(above)
+                // 画像だけの行では、文字の分の高さをとらない
+                .child(div().when(only, |d| d.h(px(0.))).child(words))
+                .children(below)
+                .into_any_element();
+        }
+        self.styled_text(text, spans, ctx, before, prefix)
+    }
+
+    /// ページに貼ってある画像を読む。表示できないものは None
+    fn photo(&self, embed: &Embed, ctx: &RenderCtx) -> Option<Picture> {
+        let file = ctx.file.borrow();
+        let (page, root) = (file.as_ref()?, self.root.as_ref()?);
+        self.photos.borrow_mut().get(embed, page, root)
+    }
+
+    /// 装飾の範囲に、色や太さをつける
+    fn styled_text(
+        &self,
+        text: String,
+        spans: Vec<(Range<usize>, Inline)>,
+        ctx: &RenderCtx,
+        before: &'static str,
+        prefix: String,
+    ) -> AnyElement {
         let mut highlights = Vec::new();
         // クリックできる範囲と、その飛び先
         let mut link_ranges = Vec::new();
@@ -2000,6 +2062,10 @@ impl Viewer {
                 Inline::Code => HighlightStyle {
                     color: Some(color(self.theme.code_text)),
                     background_color: Some(color(self.theme.code_bg)),
+                    ..Default::default()
+                },
+                Inline::Image(_) => HighlightStyle {
+                    color: Some(color(self.theme.muted)),
                     ..Default::default()
                 },
                 Inline::Link(target) => match self.resolve(&target) {
@@ -2050,6 +2116,10 @@ impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 文字の大きさ。rem（文字の大きさの基準）を変えると、画面全体が一緒に大きくなる
         window.set_rem_size(px(16. * self.zoom));
+        // 前のページの画像を、画面の部品のメモリからも片づける
+        for image in self.photos.get_mut().take_unused() {
+            cx.drop_image(image, Some(window));
+        }
         // 絞り込みの欄が画面から消えたのに、キーがそこに届いたままだと、どのキーも効かなくなる
         let shows_filter = self.meetings.as_ref().is_some_and(|m| m.current.is_none());
         if !shows_filter && self.meeting_filter.read(cx).focus_handle.is_focused(window) {
