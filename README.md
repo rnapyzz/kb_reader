@@ -43,7 +43,7 @@ AIと一緒にためたMarkdownのメモから、マネージャーが今見た�
 - **書き込むのは次の3つだけ**です
   - 付箋のファイル（末尾に足すだけ）
   - チェックボックスの1文字（`[ ]` と `[x]`）
-  - 自分の設定ファイル。開くフォルダ、見た目、一覧の並び順を覚えておく（Macは `~/Library/Application Support/manager-app/`、Windowsは `%APPDATA%\manager-app\`）
+  - 自分の設定ファイル。開くフォルダ、見た目、一覧の並び順を覚えておく（Macは `~/Library/Application Support/kb_reader/`、Windowsは `%APPDATA%\kb_reader\`）
 - フォルダや、AIへの指示ファイルを勝手に作ることはありません
 
 ## 動かし方
@@ -55,7 +55,7 @@ cd kb_reader
 cargo build --release --locked
 ```
 
-`target/release/manager-app`（Windowsは `manager-app.exe`）ができます。最初に開いたときに、読みたいフォルダを選びます。
+`target/release/kb_reader`（Windowsは `kb_reader.exe`）ができます。最初に開いたときに、読みたいフォルダを選びます。
 
 Macで、アイコンのついた「KB Reader.app」にするには、`sh scripts/mac-app.sh` を動かします。`target/release/` にできるので、「アプリケーション」フォルダに移して使います。Windowsでは、`.exe` にそのままアイコンが入ります。
 

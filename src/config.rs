@@ -1,7 +1,10 @@
 //! 設定ファイル。開くフォルダの場所、文字の大きさ、テーマ、ミニマップと左の一覧の出し方、一覧の並び順を覚えておく。
-//! 置き場所は OS の決まった場所（Mac なら ~/Library/Application Support/manager-app/config.toml）
+//! 置き場所は OS の決まった場所（Mac なら ~/Library/Application Support/kb_reader/config.toml）
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -25,21 +28,38 @@ pub struct Config {
     pub people_order: Option<Vec<String>>,
 }
 
-/// 設定ファイルの場所
+/// 設定を置くフォルダの名前
+const FOLDER: &str = "kb_reader";
+/// 前の名前。新しいほうにまだ設定がなければ、ここから引き継ぐ（読むだけで、書いたり消したりはしない）
+const OLD_FOLDER: &str = "manager-app";
+
+fn path_in(base: &Path, folder: &str) -> PathBuf {
+    base.join(folder).join("config.toml")
+}
+
+/// 設定ファイルの場所。書くのはいつもここ
 fn path() -> Option<PathBuf> {
-    dirs::config_dir().map(|dir| dir.join("manager-app").join("config.toml"))
+    dirs::config_dir().map(|base| path_in(&base, FOLDER))
+}
+
+/// base の中の設定を読む。ないとき・読めないときは、空の設定にする
+fn load_from(base: &Path) -> Config {
+    let new = path_in(base, FOLDER);
+    let path = if new.exists() {
+        new
+    } else {
+        path_in(base, OLD_FOLDER)
+    };
+    match fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).unwrap_or_default(),
+        Err(_) => Config::default(),
+    }
 }
 
 impl Config {
     /// 設定ファイルを読む。ないとき・読めないときは、空の設定にする
     pub fn load() -> Config {
-        let Some(path) = path() else {
-            return Config::default();
-        };
-        match fs::read_to_string(&path) {
-            Ok(text) => toml::from_str(&text).unwrap_or_default(),
-            Err(_) => Config::default(),
-        }
+        dirs::config_dir().map_or_else(Config::default, |base| load_from(&base))
     }
 
     /// 設定ファイルを読んで、一部だけ書き換えて、保存する
@@ -59,5 +79,28 @@ impl Config {
         }
         let text = toml::to_string(self).map_err(|e| e.to_string())?;
         fs::write(&path, text).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 前の名前の設定を引き継ぐ() {
+        let name = format!("kb-reader-config-{}", std::process::id());
+        let base = std::env::temp_dir().join(name);
+        let save = |folder: &str, theme: &str| {
+            let path = path_in(&base, folder);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, format!("theme = \"{theme}\"")).unwrap();
+        };
+        assert_eq!(load_from(&base).theme, None);
+        save(OLD_FOLDER, "paper");
+        assert_eq!(load_from(&base).theme.as_deref(), Some("paper"));
+        // 新しいほうがあれば、もう前のものは見ない
+        save(FOLDER, "fog");
+        assert_eq!(load_from(&base).theme.as_deref(), Some("fog"));
+        fs::remove_dir_all(&base).ok();
     }
 }
