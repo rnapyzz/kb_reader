@@ -1,6 +1,6 @@
 # KB Reader
 
-<img src="assets/icon.svg" width="96" alt="開いた本の上に星が光るアイコン">
+<img src="assets/icon.png" width="128" alt="開いた本の上に星が光るアイコン">
 
 AIと一緒にためたMarkdownのメモから、マネージャーが今見たいところを抜き出して見せる、デスクトップアプリです。RustとGPUIで作っています。
 
