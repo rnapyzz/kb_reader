@@ -21,7 +21,7 @@ pub(super) type Current = (PathBuf, Tab);
 /// メンバーの画面を出しているあいだだけある
 #[derive(PartialEq)]
 pub(super) struct People {
-    list: Vec<Person>,
+    pub(super) list: Vec<Person>,
     /// 開いている人。None なら一覧
     pub(super) current: Option<Current>,
     /// 開いている人の名前が出てくるページ
@@ -29,8 +29,7 @@ pub(super) struct People {
 }
 
 impl People {
-    pub(super) fn load(files: &[PathBuf], current: Option<Current>) -> Self {
-        let list = people::load(files, Local::now().date_naive());
+    fn new(list: Vec<Person>, files: &[PathBuf], current: Option<Current>) -> Self {
         // ファイルが消えていたら、一覧に戻す
         let current = current.filter(|(path, _)| list.iter().any(|p| p.path == *path));
         let mut people = People {
@@ -72,7 +71,14 @@ impl Viewer {
 
     pub(super) fn show_people(&mut self, current: Option<Current>) {
         self.clear_page();
-        self.people = Some(People::load(&self.files, current));
+        self.people = Some(self.load_people(current));
+    }
+
+    /// メンバーを読んで、自分で決めた順に並べる
+    pub(super) fn load_people(&self, current: Option<Current>) -> People {
+        let mut list = people::load(&self.files, Local::now().date_naive());
+        order::arrange(&mut list, &self.people_order, |p| self.key(&p.path));
+        People::new(list, &self.files, current)
     }
 
     /// 左の一覧の上に置く、メンバーの一覧への入口
@@ -151,7 +157,16 @@ impl Viewer {
     ) -> Div {
         let theme = self.theme;
         column
-            .child(big_title("メンバー".to_string(), theme))
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap_3()
+                    .child(big_title("メンバー".to_string(), theme))
+                    .when(list.len() > 1, |d| {
+                        d.child(self.order_hint(List::People, "1on1があいた順に戻す", cx))
+                    }),
+            )
             .when(list.is_empty(), |d| {
                 d.child(muted("メンバーがまだいません。1人につき1つフォルダを作り、「種類: メンバー」と書いた プロフィール.md と、1on1.md を置くと、ここに出ます", theme))
             })
@@ -170,7 +185,7 @@ impl Viewer {
                         .text_color(rgb(theme.muted))
                         .when(count > 0, |d| d.child(format!("{label} {count}")))
                 };
-                div()
+                let row = div()
                     .id(("person", i))
                     .flex()
                     .items_baseline()
@@ -214,7 +229,8 @@ impl Viewer {
                             .text_color(rgb(if is_long { theme.heading } else { theme.muted }))
                             .when(is_long, |d| d.font_weight(FontWeight::SEMIBOLD))
                             .child(last),
-                    )
+                    );
+                self.sortable(row, List::People, (0, i), &person.path, &person.name, cx)
             }))
     }
 

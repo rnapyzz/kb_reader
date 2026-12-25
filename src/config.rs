@@ -1,4 +1,4 @@
-//! 設定ファイル。開くフォルダの場所、文字の大きさ、テーマ、ミニマップと左の一覧の出し方を覚えておく。
+//! 設定ファイル。開くフォルダの場所、文字の大きさ、テーマ、ミニマップと左の一覧の出し方、一覧の並び順を覚えておく。
 //! 置き場所は OS の決まった場所（Mac なら ~/Library/Application Support/manager-app/config.toml）
 
 use std::{fs, path::PathBuf};
@@ -19,6 +19,10 @@ pub struct Config {
     pub sidebar: Option<bool>,
     /// 左の一覧の幅（rem）
     pub sidebar_width: Option<f32>,
+    /// プロジェクトの一覧の並び順。自分で並び替えていなければ None
+    pub project_order: Option<Vec<String>>,
+    /// メンバーの一覧の並び順
+    pub people_order: Option<Vec<String>>,
 }
 
 /// 設定ファイルの場所

@@ -13,6 +13,7 @@ mod markdown;
 mod meetings;
 mod minimap;
 mod notes;
+mod order;
 mod people;
 mod photo;
 mod projects;

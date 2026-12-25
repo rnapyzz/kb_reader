@@ -158,6 +158,14 @@ impl Viewer {
                 .child(days_left(date, today).0)
         });
         let source = promise.source.clone();
+        // AIに伝えるときに、どこの話かも分かるように、書いてあるファイルをつける
+        let copied = format!(
+            "「{}」（{}、{}）",
+            markdown::inline(&promise.shown).0,
+            promise.name,
+            self.key(&promise.file)
+        );
+        let copy = self.copy_button(("copy-promise", ctx.next_id()), copied, cx);
         div()
             .flex()
             .gap_2()
@@ -173,6 +181,7 @@ impl Viewer {
                     .child(self.rich_text(&promise.shown, ctx, "\n", "- ".to_string())),
             )
             .children(due)
+            .child(copy)
             .child(
                 div()
                     .id(("promise-person", ctx.next_id()))
@@ -210,6 +219,13 @@ impl Viewer {
                 Owner::Person(name, _) => name.clone(),
                 Owner::Project(_) => "プロジェクト".to_string(),
             };
+            let copied = match &near.owner {
+                Owner::Person(name, path) => {
+                    format!("「{}」（{name}、{}）", near.title, self.key(path))
+                }
+                Owner::Project(_) => near.title.clone(),
+            };
+            let copy = self.copy_button(("copy-near", i), copied, cx);
             file_row("near", i, theme)
                 .items_center()
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -245,6 +261,7 @@ impl Viewer {
                             days_left(near.date, today).0
                         )),
                 )
+                .child(copy)
                 .child(
                     div()
                         .flex_none()

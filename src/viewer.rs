@@ -1,5 +1,6 @@
 //! ビューワーの画面。左にツリー、右に選んだファイルの本文を出す
 
+mod list_view;
 mod meetings_view;
 mod people_view;
 mod picture_view;
@@ -37,6 +38,7 @@ use crate::input::{Cancel, Submit, TextInput};
 use crate::markdown::{self, Block, Document, Embed, Inline, Marker};
 use crate::minimap::Geometry;
 use crate::notes::{self, NoteFile};
+use crate::order;
 use crate::photo::Photos;
 use crate::projects::{self, Deadline, Project, days_ago, days_left};
 use crate::search::Found;
@@ -44,6 +46,7 @@ use crate::selection::{Piece, Position, Selection, word_at};
 use crate::theme::{self, THEMES, Theme};
 use crate::today::Today;
 use crate::tree::{self, Node};
+use list_view::List;
 use meetings_view::Meetings;
 use people_view::{Current, People};
 use picture_view::Zoomed;
@@ -209,6 +212,11 @@ pub struct Viewer {
     selecting: Option<Task<()>>,
     /// ドラッグ中の、最後のマウスの場所
     mouse: Point<Pixels>,
+    /// 自分で決めた並び順。決めていなければ空
+    project_order: Vec<String>,
+    people_order: Vec<String>,
+    /// コピーのボタンで、最後にコピーした文字。印を消すまでのあいだだけ入っている
+    copied: Option<(String, Task<()>)>,
     /// 設定の窓を開いているか
     settings_open: bool,
     /// 描き終わった図。中身とテーマごとに覚えておき、画面を描くたびに作り直さない
@@ -280,6 +288,9 @@ impl Viewer {
             selection: None,
             selecting: None,
             mouse: Point::default(),
+            project_order: config.project_order.clone().unwrap_or_default(),
+            people_order: config.people_order.clone().unwrap_or_default(),
+            copied: None,
             settings_open: false,
             pictures: RefCell::default(),
             rasterize: diagram::rasterizer(cx),
@@ -330,10 +341,10 @@ impl Viewer {
         self.files = tree::all_files(&self.tree);
         self.note_files = notes::load(&self.files);
         if self.projects.is_some() {
-            self.projects = Some(projects::load(&self.files));
+            self.projects = Some(self.load_projects());
         }
         if let Some(old) = self.people.take() {
-            let people = People::load(&self.files, old.current.clone());
+            let people = self.load_people(old.current.clone());
             // 中身が変わっていたら、選んでいた場所がずれるので、選択をやめる
             if people != old {
                 self.selection = None;
@@ -484,7 +495,15 @@ impl Viewer {
     /// 右側を、プロジェクトの一覧に切り替える
     fn show_projects(&mut self) {
         self.clear_page();
-        self.projects = Some(projects::load(&self.files));
+        self.projects = Some(self.load_projects());
+    }
+
+    /// プロジェクトを読んで、自分で決めた順に並べる。進行中のものが先なのは変えない
+    fn load_projects(&self) -> Vec<Project> {
+        let mut projects = projects::load(&self.files);
+        order::arrange(&mut projects, &self.project_order, |p| self.key(&p.path));
+        projects.sort_by_key(|project| !project.is_active());
+        projects
     }
 
     /// ツリーで、そのファイルが見えるように、上のフォルダを全部開く
@@ -949,7 +968,10 @@ impl Viewer {
                                     .text_sm()
                                     .text_color(rgb(theme.muted))
                                     .child(format!("進行中 {}", active.len())),
-                            ),
+                            )
+                            .when(!projects.is_empty(), |d| {
+                                d.child(self.order_hint(List::Projects, "期限の順に戻す", cx))
+                            }),
                     )
                     .when(projects.is_empty(), |d| {
                         d.child(
@@ -960,12 +982,15 @@ impl Viewer {
                     })
                     .children(active.into_iter().enumerate().map(|(i, project)| {
                         let path = project.path.clone();
-                        project_card(i, project, today, theme).on_click(cx.listener(
-                            move |this, _, _, cx| {
+                        let copy = self.copy_button(("copy-project", i), project.name.clone(), cx);
+                        let card = project_card(i, project, today, copy, theme).on_click(
+                            cx.listener(move |this, _, _, cx| {
                                 this.open(path.clone());
                                 cx.notify();
-                            },
-                        ))
+                            }),
+                        );
+                        let (path, name) = (&project.path, &project.name);
+                        self.sortable(card, List::Projects, (0, i), path, name, cx)
                     }))
                     .when(!others.is_empty(), |d| {
                         d.child(
@@ -984,7 +1009,9 @@ impl Viewer {
                                 "" => project.status.clone(),
                                 note => format!("{}（{note}）", project.status),
                             };
-                            div()
+                            let copy =
+                                self.copy_button(("copy-other", i), project.name.clone(), cx);
+                            let row = div()
                                 .id(("other-project", i))
                                 .flex()
                                 .gap_3()
@@ -1005,7 +1032,12 @@ impl Viewer {
                                         .truncate()
                                         .child(project.name.clone()),
                                 )
-                                .child(div().flex_none().text_color(rgb(theme.muted)).child(status))
+                                .child(copy)
+                                .child(
+                                    div().flex_none().text_color(rgb(theme.muted)).child(status),
+                                );
+                            let (path, name) = (&project.path, &project.name);
+                            self.sortable(row, List::Projects, (1, i), path, name, cx)
                         })),
                     ),
             )
@@ -2247,6 +2279,7 @@ fn project_card(
     index: usize,
     project: &Project,
     today: NaiveDate,
+    copy: gpui::Stateful<Div>,
     theme: &'static Theme,
 ) -> gpui::Stateful<Div> {
     let (deadline, is_near) = match &project.deadline {
@@ -2291,7 +2324,8 @@ fn project_card(
                         .text_xs()
                         .text_color(rgb(theme.muted))
                         .child(days_ago(date, today))
-                })),
+                }))
+                .child(copy),
         )
         // 2行目：期限と、マイルストーンの進み
         .child(
