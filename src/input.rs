@@ -1,5 +1,7 @@
 //! 1行の文字の入力欄。GPUIには出来合いの入力欄がないので、公式の見本（examples/input.rs）をもとに作った。
 //! 文字の編集（Line）は画面から切り離して、テストできるようにしている
+//!
+//! もとの見本は Zed Industries の gpui 0.2.2（Apache License 2.0。LICENSES/Apache-2.0.txt）。このアプリに合わせて書き換えてある
 
 use std::ops::Range;
 

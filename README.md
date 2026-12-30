@@ -190,3 +190,8 @@ Windowsでは、Cmd を Ctrl に読みかえてください。
 | Cmd+R | 読み直す |
 | Cmd+= / Cmd+- / Cmd+0 | 文字を大きく / 小さく / 元に戻す |
 | Esc | 窓や図を閉じる |
+
+## ライセンス
+[MITライセンス](LICENSE)です。自由に使ったり、直したりできます。
+
+`src/input.rs` だけは、[GPUI](https://crates.io/crates/gpui)の公式の見本をもとに書き換えたものなので、もとの [Apache License 2.0](LICENSES/Apache-2.0.txt) にも従ってください。
