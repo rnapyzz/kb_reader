@@ -3,6 +3,7 @@
 mod bookmarks_view;
 mod list_view;
 mod meetings_view;
+mod outline_view;
 mod people_view;
 mod picture_view;
 mod search_box;
@@ -71,11 +72,15 @@ const SIDEBAR_MAX: f32 = 40.;
 
 /// 本文の列の幅の上限（rem）
 const COLUMN_WIDTH: f32 = 48.;
+/// ミニマップの幅（rem）
+const MINIMAP_WIDTH: f32 = 7.5;
 
 /// プロジェクトの一覧の幅の上限（rem）
 const PROJECTS_WIDTH: f32 = 56.;
 
 // キーで呼べる操作（アクション）。どのキーで呼ぶかは bind_keys で決める
+use outline_view::{Heading, Outline};
+
 actions!(
     viewer,
     [
@@ -202,6 +207,8 @@ pub struct Viewer {
     theme: &'static Theme,
     /// 本文のスクロールの位置。ミニマップから読んだり動かしたりする
     scroll: ScrollHandle,
+    /// 見出しのリスト
+    outline: Outline,
     /// ミニマップを開いているか
     minimap_open: bool,
     /// ミニマップの場所と大きさ。描くたびに更新して、押したときの計算に使う
@@ -287,6 +294,7 @@ impl Viewer {
             notice: None,
             theme: theme::find(config.theme.as_deref()),
             scroll: ScrollHandle::new(),
+            outline: Outline::default(),
             minimap_open: config.minimap.unwrap_or(true),
             minimap: Rc::default(),
             minimap_grab: None,
@@ -449,6 +457,7 @@ impl Viewer {
         self.show_done_notes = false;
         self.open_count += 1;
         self.scroll = ScrollHandle::new();
+        self.outline = Outline::default();
         self.selection = None;
         self.selecting = None;
     }
@@ -878,6 +887,7 @@ impl Viewer {
                     .flex()
                     .child(self.render_content(cx))
                     .children(self.render_star(cx))
+                    .when(self.has_outline(), |d| d.child(self.measure_headings(cx)))
                     // 検索で見つけた場所へ飛ぶ。本文のあとに置くと、文字の場所が決まったあとに呼ばれる
                     .when(self.jump.is_some(), |d| {
                         let viewer = cx.entity().downgrade();
@@ -1177,6 +1187,7 @@ impl Viewer {
         };
         // かけらの控えは、描くたびに作り直す
         self.pieces.borrow_mut().clear();
+        self.outline.headings.borrow_mut().clear();
 
         // 「戻る」ボタン。戻れるファイルがあるときだけ出す
         let back = (!self.history.is_empty()).then(|| {
@@ -1421,7 +1432,7 @@ impl Viewer {
         .size_full();
 
         div()
-            .w(rems(7.5))
+            .w(rems(MINIMAP_WIDTH))
             .h_full()
             .flex_none()
             .flex()
@@ -1505,6 +1516,14 @@ impl Viewer {
         let before = |i: usize| if i == 0 { gap } else { "\n" };
         match block {
             Block::Heading { level, text } => {
+                if !ctx.mini {
+                    let heading = Heading {
+                        level: *level,
+                        text: markdown::inline(text).0,
+                        piece: self.pieces.borrow().len(),
+                    };
+                    self.outline.headings.borrow_mut().push(heading);
+                }
                 let d = div()
                     .text_color(rgb(self.theme.heading))
                     .child(self.rich_text(text, ctx, gap, String::new()));
@@ -2083,6 +2102,7 @@ impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 文字の大きさ。rem（文字の大きさの基準）を変えると、画面全体が一緒に大きくなる
         window.set_rem_size(px(16. * self.zoom));
+        self.measure_room(window);
         // 前のページの画像を、画面の部品のメモリからも片づける
         for image in self.photos.get_mut().take_unused() {
             cx.drop_image(image, Some(window));
@@ -2219,6 +2239,9 @@ impl Render for Viewer {
         base.flex()
             .when(self.sidebar_open, |d| d.child(self.render_sidebar(cx)))
             .child(self.render_main(cx))
+            .when(self.has_outline(), |d| {
+                d.child(self.render_outline(window, cx))
+            })
             .when(has_page && self.minimap_open, |d| {
                 d.child(self.render_minimap(cx))
             })

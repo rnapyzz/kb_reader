@@ -113,7 +113,9 @@ impl Viewer {
         let theme = self.theme;
         let is_on = self.bookmarks.contains(&self.current_bookmark()?);
         // ミニマップを閉じているときは、右上に開くボタンがあるので、その左に置く
-        let has_button = matches!(self.document, Some(Ok(_))) && !self.minimap_open;
+        // （見出しのリストが出ていれば、ボタンはその上にあるので、重ならない）
+        let has_button =
+            matches!(self.document, Some(Ok(_))) && !self.minimap_open && !self.has_outline();
         let star = small_button("bookmark", if is_on { "★" } else { "☆" }, theme)
             .text_lg()
             .when(is_on, |d| d.text_color(rgb(theme.accent)))
