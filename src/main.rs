@@ -5,6 +5,7 @@
     windows_subsystem = "windows"
 )]
 
+mod bookmarks;
 mod checkbox;
 mod config;
 mod diagram;

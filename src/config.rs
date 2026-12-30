@@ -1,7 +1,8 @@
-//! 設定ファイル。開くフォルダの場所、文字の大きさ、テーマ、ミニマップと左の一覧の出し方、一覧の並び順を覚えておく。
+//! 設定ファイル。開くフォルダの場所、文字の大きさ、テーマ、ミニマップと左の一覧の出し方、一覧の並び順、ブックマークを覚えておく。
 //! 置き場所は OS の決まった場所（Mac なら ~/Library/Application Support/kb_reader/config.toml）
 
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -26,6 +27,8 @@ pub struct Config {
     pub project_order: Option<Vec<String>>,
     /// メンバーの一覧の並び順
     pub people_order: Option<Vec<String>>,
+    /// ブックマーク。開いたフォルダの場所ごとに分ける（書き方は bookmarks.rs）
+    pub bookmarks: Option<BTreeMap<String, Vec<String>>>,
 }
 
 /// 設定を置くフォルダの名前
@@ -85,6 +88,23 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ブックマークはフォルダごとに分けて残る() {
+        let lines = |name: &str| vec![format!("page:{name}.md")];
+        let all = BTreeMap::from([
+            ("/会社/kb".to_string(), lines("仕事")),
+            (r"C:\kb".to_string(), lines("家")),
+        ]);
+        let config = Config {
+            theme: Some("paper".to_string()),
+            bookmarks: Some(all.clone()),
+            ..Config::default()
+        };
+        let read: Config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+        assert_eq!(read.bookmarks, Some(all));
+        assert_eq!(read.theme.as_deref(), Some("paper"));
+    }
 
     #[test]
     fn 前の名前の設定を引き継ぐ() {

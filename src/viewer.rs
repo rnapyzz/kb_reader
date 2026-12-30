@@ -1,5 +1,6 @@
 //! ビューワーの画面。左にツリー、右に選んだファイルの本文を出す
 
+mod bookmarks_view;
 mod list_view;
 mod meetings_view;
 mod people_view;
@@ -30,6 +31,7 @@ use gpui::{
     rgb, size,
 };
 
+use crate::bookmarks::Bookmark;
 use crate::checkbox;
 use crate::config::Config;
 use crate::diagram::{self, Picture, Rasterize};
@@ -90,6 +92,7 @@ actions!(
         Search,
         Reload,
         ToggleSettings,
+        ToggleBookmark,
         ToggleMinimap,
         ToggleSidebar,
         Copy,
@@ -113,6 +116,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-n", NewNote, None),
         KeyBinding::new("secondary-p", Search, None),
         KeyBinding::new("secondary-r", Reload, None),
+        KeyBinding::new("secondary-d", ToggleBookmark, None),
         KeyBinding::new("secondary-,", ToggleSettings, None),
         // 前からのキー。テーマも設定の中にあるので、同じところを開く
         KeyBinding::new("secondary-t", ToggleSettings, None),
@@ -212,6 +216,8 @@ pub struct Viewer {
     selecting: Option<Task<()>>,
     /// ドラッグ中の、最後のマウスの場所
     mouse: Point<Pixels>,
+    /// 今のフォルダのブックマーク。上から順
+    bookmarks: Vec<Bookmark>,
     /// 自分で決めた並び順。決めていなければ空
     project_order: Vec<String>,
     people_order: Vec<String>,
@@ -288,6 +294,7 @@ impl Viewer {
             selection: None,
             selecting: None,
             mouse: Point::default(),
+            bookmarks: Vec::new(),
             project_order: config.project_order.clone().unwrap_or_default(),
             people_order: config.people_order.clone().unwrap_or_default(),
             copied: None,
@@ -323,6 +330,7 @@ impl Viewer {
         // まずホームを開いておく。なければ、プロジェクトの一覧（あれば）
         let home = root.join("ホーム.md");
         self.root = Some(root);
+        self.load_bookmarks();
         if home.exists() {
             self.select(home);
         } else if !projects::load(&self.files).is_empty() {
@@ -340,6 +348,7 @@ impl Viewer {
         self.tree = tree::load(&root);
         self.files = tree::all_files(&self.tree);
         self.note_files = notes::load(&self.files);
+        self.relink_bookmarks();
         if self.projects.is_some() {
             self.projects = Some(self.load_projects());
         }
@@ -671,6 +680,7 @@ impl Viewer {
             .child(self.render_projects_link(cx))
             .child(self.render_people_link(cx))
             .child(self.render_meetings_link(cx))
+            .children(self.render_bookmarks(cx))
             .children(self.render_note_links(cx))
             // 下：ツリー
             .child(self.render_tree(cx))
@@ -867,6 +877,7 @@ impl Viewer {
                     .min_h(px(0.))
                     .flex()
                     .child(self.render_content(cx))
+                    .children(self.render_star(cx))
                     // 検索で見つけた場所へ飛ぶ。本文のあとに置くと、文字の場所が決まったあとに呼ばれる
                     .when(self.jump.is_some(), |d| {
                         let viewer = cx.entity().downgrade();
@@ -929,6 +940,8 @@ impl Viewer {
         back: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let move_project =
+            |this: &mut Self, from: &str, to: &str| this.move_item(List::Projects, from, to);
         let today = Local::now().date_naive();
         let (active, others): (Vec<&Project>, Vec<&Project>) =
             projects.iter().partition(|p| p.is_active());
@@ -990,7 +1003,7 @@ impl Viewer {
                             }),
                         );
                         let (path, name) = (&project.path, &project.name);
-                        self.sortable(card, List::Projects, (0, i), path, name, cx)
+                        self.sortable(card, (0, i), self.key(path), name, move_project, cx)
                     }))
                     .when(!others.is_empty(), |d| {
                         d.child(
@@ -1037,7 +1050,7 @@ impl Viewer {
                                     div().flex_none().text_color(rgb(theme.muted)).child(status),
                                 );
                             let (path, name) = (&project.path, &project.name);
-                            self.sortable(row, List::Projects, (1, i), path, name, cx)
+                            self.sortable(row, (1, i), self.key(path), name, move_project, cx)
                         })),
                     ),
             )
@@ -2188,6 +2201,10 @@ impl Render for Viewer {
             }))
             .on_action(cx.listener(|this, _: &Search, window, cx| {
                 this.toggle_search(window, cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBookmark, _, cx| {
+                this.toggle_bookmark();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| {

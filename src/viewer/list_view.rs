@@ -99,18 +99,18 @@ impl Viewer {
         }
     }
 
-    /// 一覧の1つを、つかんで動かせるようにする
+    /// 一覧の1つを、つかんで動かせるようにする。
+    /// 離すと、動かしたものと離した場所にあるものの key を、moved に渡す
     pub(super) fn sortable(
         &self,
         item: Stateful<Div>,
-        list: List,
         (group, index): (usize, usize),
-        path: &Path,
+        key: String,
         name: &str,
+        moved: impl Fn(&mut Self, &str, &str) + 'static,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = self.theme;
-        let key = self.key(path);
         let dragged = Dragged {
             key: key.clone(),
             name: name.to_string(),
@@ -141,12 +141,12 @@ impl Viewer {
             }
         })
         .on_drop(cx.listener(move |this, dragged: &Dragged, _, cx| {
-            this.move_item(list, &dragged.key, &key);
+            moved(this, &dragged.key, &key);
             cx.notify();
         }))
     }
 
-    fn move_item(&mut self, list: List, from: &str, to: &str) {
+    pub(super) fn move_item(&mut self, list: List, from: &str, to: &str) {
         let shown: Vec<String> = match list {
             List::Projects => {
                 let all = self.projects.iter().flatten();

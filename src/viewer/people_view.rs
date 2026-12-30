@@ -230,7 +230,11 @@ impl Viewer {
                             .when(is_long, |d| d.font_weight(FontWeight::SEMIBOLD))
                             .child(last),
                     );
-                self.sortable(row, List::People, (0, i), &person.path, &person.name, cx)
+                let key = self.key(&person.path);
+                    let moved = |this: &mut Self, from: &str, to: &str| {
+                        this.move_item(List::People, from, to)
+                    };
+                    self.sortable(row, (0, i), key, &person.name, moved, cx)
             }))
     }
 
