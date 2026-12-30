@@ -91,7 +91,46 @@ AIを呼ぶ機能はありません。代わりに、ふだん使っているAI�
 - フォルダや、AIへの指示ファイルを勝手に作ることはありません
 
 ## 動かし方
-[Rust](https://www.rust-lang.org/ja/tools/install) が必要です。
+できあがったアプリは配っていないので、自分のパソコンでビルドします。最初の1回は、部品をダウンロードして組み立てるので、数分から十数分かかります。2回目からは短くなります。
+
+- [Macでビルドする](#macでビルドする)
+- [Windowsでビルドする](#windowsでビルドする)
+
+### Macでビルドする
+
+**1. 必要なものを入れる**（1回だけ）
+
+- コマンドラインツール。Xcode本体はなくてもかまいません
+  ```
+  xcode-select --install
+  ```
+- [Rust](https://www.rust-lang.org/ja/tools/install) の1.89以上。前から入っているときは、`rustup update` で新しくします
+
+**2. ビルドする**
+
+```
+git clone https://github.com/rnapyzz/kb_reader.git
+cd kb_reader
+sh scripts/mac-app.sh
+```
+
+`target/release/` に、アイコンのついた **「KB Reader.app」** ができます。次のコマンドでFinderに出るので、「アプリケーション」フォルダに移して使います。
+
+```
+open target/release
+```
+
+自分のMacで開くための簡単な署名だけをつけています。ほかのMacに渡しても、そのままでは開けないことがあるので、使う人のMacでビルドしてください。
+
+### Windowsでビルドする
+
+**1. 必要なものを入れる**（1回だけ）
+
+- [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)。インストーラーで **「C++によるデスクトップ開発」** を選び、右側の一覧で **Windows 11 SDK（10.0.26100）** にもチェックが入っているかを確かめます
+- [Rust](https://www.rust-lang.org/ja/tools/install) の1.89以上。前から入っているときは、`rustup update` で新しくします
+- [Git](https://git-scm.com/downloads/win)
+
+**2. ビルドする**（PowerShellで）
 
 ```
 git clone https://github.com/rnapyzz/kb_reader.git
@@ -99,11 +138,20 @@ cd kb_reader
 cargo build --release --locked
 ```
 
-`target/release/kb_reader`（Windowsは `kb_reader.exe`）ができます。最初に開いたときに、読みたいフォルダを選びます。
+`target\release\` に **`kb_reader.exe`** ができます。アイコンも入っています。このファイル1つで動くので、好きな場所に移して、ショートカットを作ったりタスクバーにピン留めしたりして使います。
 
-Macで、アイコンのついた「KB Reader.app」にするには、`sh scripts/mac-app.sh` を動かします。`target/release/` にできるので、「アプリケーション」フォルダに移して使います。Windowsでは、`.exe` にそのままアイコンが入ります。
+**うまくいかないとき**
 
-まず、付いている見本で試すのがおすすめです。
+- `link.exe` が見つからないと出る：「C++によるデスクトップ開発」が入っていません。入れたあと、PowerShellを開き直します
+- `Failed to find fxc.exe` と出る：Windows SDKが入っていないか、別の版が入っています。10.0.26100 を入れるか、入っている版の `fxc.exe` の場所を伝えてからビルドします。`<版>` は、実際のフォルダの名前に変えてください
+  ```
+  $env:GPUI_FXC_PATH = "C:\Program Files (x86)\Windows Kits\10\bin\<版>\x64\fxc.exe"
+  ```
+
+### 最初に開くとき
+読みたいフォルダを選ぶ画面が出ます。あとから、左上の「変える」で別のフォルダに切り替えられます。
+
+まず、付いている見本で試すのがおすすめです。`kb_reader` のフォルダの中の `sample` を選ぶか、次のコマンドで開きます（MacもWindowsも同じ）。
 
 ```
 cargo run --release --locked -- sample
@@ -111,7 +159,15 @@ cargo run --release --locked -- sample
 
 見本の約束や期限は、2026年の年末から2027年の春までの日付で書いてあります。それより後に開くと、「過ぎた」と出ます。
 
-Windowsでは、ほかに Visual Studio Build Tools（C++によるデスクトップ開発）と Windows SDK が必要です。動かしたことがあるのは、MacとWindowsだけです。
+### 新しい版にする
+アプリを閉じてから、`kb_reader` のフォルダで次を動かします。フォルダやテーマなどの設定は、そのまま残ります。
+
+| | コマンド | そのあと |
+|---|---|---|
+| Mac | `git pull` → `sh scripts/mac-app.sh` | 「アプリケーション」の「KB Reader.app」を、新しいものに置きかえる |
+| Windows | `git pull` → `cargo build --release --locked` | `.exe` を別の場所に移していたら、新しいものに置きかえる |
+
+`--locked` は、動くことを確かめた部品の版（`Cargo.lock`）のまま組み立てるための指定です。
 
 ## フォルダの形
 [`sample/`](sample/) がそのまま見本になっています。ひな形は [`sample/ひな形/`](sample/ひな形/) にあります。
