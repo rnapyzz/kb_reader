@@ -3,6 +3,7 @@
 mod bookmarks_view;
 mod list_view;
 mod meetings_view;
+mod menu_view;
 mod outline_view;
 mod people_view;
 mod picture_view;
@@ -39,6 +40,7 @@ use crate::diagram::{self, Picture, Rasterize};
 
 use crate::input::{Cancel, Submit, TextInput};
 use crate::markdown::{self, Block, Document, Embed, Inline, Marker};
+use crate::menu::Menu;
 use crate::minimap::Geometry;
 use crate::notes::{self, NoteFile};
 use crate::order;
@@ -228,6 +230,8 @@ pub struct Viewer {
     /// 自分で決めた並び順。決めていなければ空
     project_order: Vec<String>,
     people_order: Vec<String>,
+    /// 左の一覧に出さないメニュー
+    hidden_menus: Vec<String>,
     /// コピーのボタンで、最後にコピーした文字。印を消すまでのあいだだけ入っている
     copied: Option<(String, Task<()>)>,
     /// 設定の窓を開いているか
@@ -305,6 +309,7 @@ impl Viewer {
             bookmarks: Vec::new(),
             project_order: config.project_order.clone().unwrap_or_default(),
             people_order: config.people_order.clone().unwrap_or_default(),
+            hidden_menus: config.hidden_menus.clone().unwrap_or_default(),
             copied: None,
             settings_open: false,
             pictures: RefCell::default(),
@@ -335,13 +340,18 @@ impl Viewer {
         self.draft = None;
         self.search = None;
         self.jump = None;
-        // まずホームを開いておく。なければ、プロジェクトの一覧（あれば）
-        let home = root.join("ホーム.md");
         self.root = Some(root);
         self.load_bookmarks();
-        if home.exists() {
+        self.show_first();
+    }
+
+    /// 最初に出すもの。ホームがあれば開く。なければ、プロジェクトの一覧（あれば）
+    fn show_first(&mut self) {
+        self.clear_page();
+        let home = self.root.as_ref().map(|root| root.join("ホーム.md"));
+        if let Some(home) = home.filter(|home| home.exists()) {
             self.select(home);
-        } else if !projects::load(&self.files).is_empty() {
+        } else if self.shows(Menu::Projects) && !projects::load(&self.files).is_empty() {
             self.show_projects();
         }
     }
@@ -685,10 +695,12 @@ impl Viewer {
                     ),
             )
             .child(self.render_search_link(cx))
-            .child(self.render_today_link(cx))
-            .child(self.render_projects_link(cx))
-            .child(self.render_people_link(cx))
-            .child(self.render_meetings_link(cx))
+            .children(
+                Menu::ALL
+                    .into_iter()
+                    .filter(|menu| self.shows(*menu))
+                    .map(|menu| self.render_menu_link(menu, cx)),
+            )
             .children(self.render_bookmarks(cx))
             .children(self.render_note_links(cx))
             // 下：ツリー
@@ -722,16 +734,6 @@ impl Viewer {
                     cx.notify();
                 }),
             )
-    }
-
-    /// 左の一覧の上に置く、プロジェクトの一覧への入口
-    fn render_projects_link(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        link_row("projects", 0, self.projects.is_some(), self.theme)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open_projects();
-                cx.notify();
-            }))
-            .child("プロジェクト一覧")
     }
 
     /// 検索の窓への入口
@@ -2191,19 +2193,19 @@ impl Render for Viewer {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ShowProjects, _, cx| {
-                this.open_projects();
+                this.open_menu(Menu::Projects);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ShowPeople, _, cx| {
-                this.open_people(None);
+                this.open_menu(Menu::People);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ShowToday, _, cx| {
-                this.open_today();
+                this.open_menu(Menu::Today);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ShowMeetings, _, cx| {
-                this.open_meetings(None);
+                this.open_menu(Menu::Meetings);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ClosePicture, window, cx| {

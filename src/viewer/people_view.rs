@@ -81,16 +81,6 @@ impl Viewer {
         People::new(list, &self.files, current)
     }
 
-    /// 左の一覧の上に置く、メンバーの一覧への入口
-    pub(super) fn render_people_link(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        link_row("people", 0, self.people.is_some(), self.theme)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open_people(None);
-                cx.notify();
-            }))
-            .child("メンバー")
-    }
-
     pub(super) fn render_people(
         &self,
         people: &People,

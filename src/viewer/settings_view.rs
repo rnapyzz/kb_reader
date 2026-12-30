@@ -1,4 +1,4 @@
-//! 設定の窓。文字の大きさ、カラーテーマ、ショートカットの一覧をまとめて、左下に出す
+//! 設定の窓。文字の大きさ、メニュー、カラーテーマ、ショートカットの一覧をまとめて、左下に出す
 
 use super::*;
 
@@ -95,6 +95,11 @@ impl Viewer {
     /// 設定の窓。テーマを選びながら本文の見え方を確かめられるように、後ろは暗くしない
     pub(super) fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = self.theme;
+        // 隠しているメニューのキーは効かないので、一覧にも出さない
+        let shown = |what: &str| {
+            let menu = Menu::ALL.into_iter().find(|menu| menu.name() == what);
+            menu.is_none_or(|menu| self.shows(menu))
+        };
         div()
             .absolute()
             .inset_0()
@@ -159,26 +164,29 @@ impl Viewer {
                             .pb_4()
                             .child(self.title("文字の大きさ"))
                             .child(self.render_zoom(cx))
+                            .child(self.title("メニュー"))
+                            .child(self.render_menus(cx))
                             .child(self.title("カラーテーマ"))
                             .child(self.render_themes("明るい", false, cx))
                             .child(self.render_themes("暗い", true, cx))
                             .child(self.title("ショートカット"))
                             .children(SHORTCUTS.iter().map(|(group, keys)| {
-                                div()
-                                    .pb_2()
-                                    .child(self.group(group))
-                                    .children(keys.iter().map(|(keys, what)| {
-                                        div()
-                                            .flex()
-                                            .justify_between()
-                                            .py(rems(0.1))
-                                            .child(*what)
-                                            .child(
-                                                div()
-                                                    .text_color(rgb(theme.muted))
-                                                    .child(key_label(keys)),
-                                            )
-                                    }))
+                                div().pb_2().child(self.group(group)).children(
+                                    keys.iter().filter(|(_, what)| shown(what)).map(
+                                        |(keys, what)| {
+                                            div()
+                                                .flex()
+                                                .justify_between()
+                                                .py(rems(0.1))
+                                                .child(*what)
+                                                .child(
+                                                    div()
+                                                        .text_color(rgb(theme.muted))
+                                                        .child(key_label(keys)),
+                                                )
+                                        },
+                                    ),
+                                )
                             })),
                     ),
             )
@@ -231,6 +239,43 @@ impl Viewer {
             .when(self.zoom != 1., |d| {
                 d.child(button("zoom-reset", "標準に戻す", 1.))
             })
+    }
+
+    /// 左の一覧に出すメニュー。押すと、出す・隠すが変わる
+    fn render_menus(&self, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
+        let row = |menu: Menu| {
+            let is_shown = self.shows(menu);
+            div()
+                .id(("menu-switch", menu as usize))
+                .flex_none()
+                .w(rems(11.8))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py(rems(0.2))
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(theme.hover_bg)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_menu(menu);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_color(rgb(if is_shown { theme.accent } else { theme.muted }))
+                        .child(if is_shown { "☑" } else { "☐" }),
+                )
+                .child(
+                    div()
+                        .when(!is_shown, |d| d.text_color(rgb(theme.muted)))
+                        .child(menu.name()),
+                )
+        };
+        div()
+            .child(div().flex().flex_wrap().children(Menu::ALL.map(row)))
+            .child(self.group("外すと、左の一覧と「今日」に出なくなります。ファイルは消えません"))
     }
 
     /// テーマの一覧の、明るいほうか暗いほう。押すとすぐに変わる

@@ -10,13 +10,21 @@ use crate::today::{Owner, Promise, Source, Today};
 const SOON: i64 = 3;
 
 impl Viewer {
-    /// 今日の画面に出すものを、ファイルから集め直す
+    /// 今日の画面に出すものを、ファイルから集め直す。設定で隠しているものの分は集めない
     pub(super) fn load_today(&self) -> Today {
         let today = Local::now().date_naive();
+        // ファイルを渡さなければ、1つも見つからない
+        let files = |menu| {
+            if self.shows(menu) {
+                self.files.as_slice()
+            } else {
+                &[]
+            }
+        };
         Today::collect(
-            &people::load(&self.files, today),
-            &projects::load(&self.files),
-            &meetings::load(&self.files),
+            &people::load(files(Menu::People), today),
+            &projects::load(files(Menu::Projects)),
+            &meetings::load(files(Menu::Meetings)),
             today,
             |file| self.checked_in(file),
         )
@@ -32,15 +40,6 @@ impl Viewer {
     pub(super) fn show_today(&mut self) {
         self.clear_page();
         self.today = Some(self.load_today());
-    }
-
-    pub(super) fn render_today_link(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        link_row("today", 0, self.today.is_some(), self.theme)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open_today();
-                cx.notify();
-            }))
-            .child("今日")
     }
 
     pub(super) fn render_today(

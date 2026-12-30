@@ -12,6 +12,7 @@ mod diagram;
 mod input;
 mod markdown;
 mod meetings;
+mod menu;
 mod minimap;
 mod notes;
 mod order;

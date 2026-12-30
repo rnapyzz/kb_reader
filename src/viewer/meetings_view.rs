@@ -58,16 +58,6 @@ impl Viewer {
         self.meetings = Some(Meetings::load(&self.files, current));
     }
 
-    /// 左の一覧の上に置く、議事録の一覧への入口
-    pub(super) fn render_meetings_link(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        link_row("meetings", 0, self.meetings.is_some(), self.theme)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open_meetings(None);
-                cx.notify();
-            }))
-            .child("議事録")
-    }
-
     pub(super) fn render_meetings(
         &self,
         meetings: &Meetings,
