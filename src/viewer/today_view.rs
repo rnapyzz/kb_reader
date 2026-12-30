@@ -186,7 +186,7 @@ impl Viewer {
                 div()
                     .id(("promise-person", ctx.next_id()))
                     .flex_none()
-                    .w(rems(6.))
+                    .w(rems(8.))
                     .truncate()
                     .text_sm()
                     .text_color(rgb(theme.accent))
@@ -265,7 +265,7 @@ impl Viewer {
                 .child(
                     div()
                         .flex_none()
-                        .w(rems(6.))
+                        .w(rems(8.))
                         .truncate()
                         .text_color(rgb(theme.muted))
                         .child(label),

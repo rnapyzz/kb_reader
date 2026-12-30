@@ -337,7 +337,7 @@ mod tests {
 
     const PROFILE_TEXT: &str = "---\n種類: メンバー\n役割: 担当\n---\n# 見本\n\
         ## 経歴\n- 前は営業\n\
-        ## 目標\n上期の分\n### 締めを早くする\n- 期限：2027-03-31（仮）\n- [x] 調べる\n  - [ ] 中の段\n- [ ] 試す\n- 気になる点\n\
+        ## 目標\n上期の分\n### 検証を早くする\n- 期限：2027-03-31（仮）\n- [x] 調べる\n  - [ ] 中の段\n- [ ] 試す\n- 気になる点\n\
         ### 期限なし\n- 期限：未定\n\
         ## 会話のメモ\n- 2026-12-18 立ち話\n  - 続き\n- 2026-12-01 ランチ\n- 日付なし\n\
         ## 自由な見出し\n中身\n";
@@ -415,7 +415,7 @@ mod tests {
         let p = sample();
         let goals = p.goals();
         assert_eq!(goals.len(), 2);
-        assert_eq!(goals[0].name, "締めを早くする");
+        assert_eq!(goals[0].name, "検証を早くする");
         assert_eq!(goals[0].deadline, Some(day("2027-03-31")));
         assert_eq!(goals[0].steps, (1, 2));
         assert_eq!(goals[0].blocks.len(), 4);
@@ -430,7 +430,7 @@ mod tests {
         let about = texts(&p.about());
         assert_eq!(about[..2], ["経歴", "前は営業"]);
         assert_eq!(about[about.len() - 2..], ["自由な見出し", "中身"]);
-        assert!(!about.contains(&"締めを早くする".to_string()));
+        assert!(!about.contains(&"検証を早くする".to_string()));
     }
 
     #[test]

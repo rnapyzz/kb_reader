@@ -177,7 +177,12 @@ impl Viewer {
                     .flex()
                     .items_baseline()
                     .gap_3()
-                    .child(small().w(rems(6.5)).child(date_label(minutes)))
+                    .child(
+                        small()
+                            .w(rems(7.25))
+                            .whitespace_nowrap()
+                            .child(date_label(minutes)),
+                    )
                     .child(
                         div()
                             .flex_1()
