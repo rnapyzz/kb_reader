@@ -93,7 +93,6 @@ impl Viewer {
                 cx.notify();
             }))
             .child("設定")
-            .child(div().text_color(rgb(theme.muted)).child(key_label("Cmd+,")))
     }
 
     /// 設定の窓。テーマを選びながら本文の見え方を確かめられるように、後ろは暗くしない

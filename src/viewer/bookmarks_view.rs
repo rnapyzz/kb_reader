@@ -137,6 +137,13 @@ impl Viewer {
         )
     }
 
+    /// 左の一覧のブックマークを、折り畳むか開く。設定ファイルに覚えておく
+    fn toggle_bookmark_list(&mut self) {
+        self.bookmarks_open = !self.bookmarks_open;
+        let is_open = self.bookmarks_open;
+        Config::update(|config| config.bookmarks_open = Some(is_open));
+    }
+
     /// 左の一覧に出すブックマーク。1つもなければ何も出さない
     pub(super) fn render_bookmarks(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.bookmarks.is_empty() {
@@ -218,19 +225,37 @@ impl Viewer {
                 .pt_2()
                 .child(
                     div()
-                        .px_3()
+                        .id("bookmark-list")
+                        .mx_1()
+                        .px_2()
+                        .flex()
+                        .gap_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(theme.hover_bg)))
                         .text_xs()
                         .text_color(rgb(theme.muted))
-                        .child("ブックマーク"),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_bookmark_list();
+                            cx.notify();
+                        }))
+                        .child(if self.bookmarks_open { "▾" } else { "▸" })
+                        .child(div().flex_1().child("ブックマーク"))
+                        // 畳んでいるあいだも、いくつあるかは分かるようにする
+                        .when(!self.bookmarks_open, |d| {
+                            d.child(self.bookmarks.len().to_string())
+                        }),
                 )
-                .child(
-                    div()
-                        .id("bookmarks")
-                        // たくさんあっても、下のツリーを隠さない
-                        .max_h(rems(12.))
-                        .overflow_y_scroll()
-                        .children(rows),
-                )
+                .when(self.bookmarks_open, |d| {
+                    d.child(
+                        div()
+                            .id("bookmarks")
+                            // たくさんあっても、下のツリーを隠さない
+                            .max_h(rems(12.))
+                            .overflow_y_scroll()
+                            .children(rows),
+                    )
+                })
                 .into_any_element(),
         )
     }

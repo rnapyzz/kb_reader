@@ -202,6 +202,8 @@ pub struct Viewer {
     calendar: Option<Calendar>,
     /// カレンダーに出さない種類
     hidden_kinds: Vec<String>,
+    /// 左の一覧の、ブックマークを開いているか
+    bookmarks_open: bool,
     /// ひとことメモの窓を開いているか
     memo_open: bool,
     /// ひとことメモの入力欄。閉じても、書きかけの文字が残るようにここで持つ
@@ -310,6 +312,7 @@ impl Viewer {
             meetings: None,
             calendar: None,
             hidden_kinds: config.hidden_kinds.clone().unwrap_or_default(),
+            bookmarks_open: config.bookmarks_open.unwrap_or(true),
             memo_open: false,
             memo_input: cx.new(|cx| TextInput::new("思いついたこと、気づいたこと", cx)),
             memo_error: None,
@@ -806,7 +809,6 @@ impl Viewer {
 
     /// 付箋のファイルへの入口。まだ拾われていない数をつける
     fn render_note_links(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let main = self.main_notes().map(|file| &file.path);
         let link = |(i, file): (usize, &NoteFile)| {
             let path = file.path.clone();
             let is_open = self.selected.as_ref() == Some(&file.path);
@@ -815,24 +817,16 @@ impl Viewer {
                     this.open_notes(path.clone());
                     cx.notify();
                 }))
+                .child(if file.is_private {
+                    "付箋（01-private）"
+                } else {
+                    "付箋"
+                })
                 .child(
                     div()
-                        .flex()
-                        .gap_2()
-                        .child(if file.is_private {
-                            "付箋（01-private）"
-                        } else {
-                            "付箋"
-                        })
-                        .child(
-                            div()
-                                .text_color(rgb(self.theme.muted))
-                                .child(file.open.to_string()),
-                        ),
+                        .text_color(rgb(self.theme.muted))
+                        .child(file.open.to_string()),
                 )
-                .when(main == Some(&file.path), |row| {
-                    row.child(key_hint(NOTES_KEYS, self.theme))
-                })
                 .into_any_element()
         };
         self.note_files.iter().enumerate().map(link).collect()

@@ -33,6 +33,8 @@ pub struct Config {
     pub hidden_kinds: Option<Vec<String>>,
     /// カレンダーの1マスの大きさ（名前は calendar.rs の Unit の id）
     pub calendar_unit: Option<String>,
+    /// 左の一覧の、ブックマークを開いているか
+    pub bookmarks_open: Option<bool>,
     /// ブックマーク。開いたフォルダの場所ごとに分ける（書き方は bookmarks.rs）
     pub bookmarks: Option<BTreeMap<String, Vec<String>>>,
 }

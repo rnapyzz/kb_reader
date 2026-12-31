@@ -89,6 +89,5 @@ impl Viewer {
                 cx.notify();
             }))
             .child(menu.name())
-            .child(key_hint(menu.keys(), self.theme))
     }
 }
