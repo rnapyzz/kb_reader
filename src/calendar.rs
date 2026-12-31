@@ -46,17 +46,6 @@ impl Kind {
         }
     }
 
-    /// マスの中で、種類を見分けるための1文字
-    pub fn mark(self) -> &'static str {
-        match self {
-            Kind::Deadline => "期",
-            Kind::Promise => "約",
-            Kind::OneOnOne => "話",
-            Kind::Meeting => "議",
-            Kind::Decision => "決",
-        }
-    }
-
     /// 設定ファイルに書く名前。変えると、前の設定が効かなくなる
     pub fn id(self) -> &'static str {
         match self {
@@ -67,11 +56,101 @@ impl Kind {
             Kind::Decision => "decision",
         }
     }
+}
 
-    /// これからすること（期限と約束）か。ほかは、もうあったことの記録
-    pub fn is_plan(self) -> bool {
-        matches!(self, Kind::Deadline | Kind::Promise)
+/// カレンダーの1マスの大きさ
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unit {
+    /// 1日が1マス。1か月分を出す
+    Day,
+    /// 1週間が1マス。3か月分を出す
+    Week,
+    /// 1か月が1マス。1年分を出す
+    Month,
+}
+
+/// 1マスや、出している期間。最初の日と最後の日で、両方とも入る
+pub type Period = (NaiveDate, NaiveDate);
+
+impl Unit {
+    pub const ALL: [Unit; 3] = [Unit::Day, Unit::Week, Unit::Month];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Unit::Day => "日単位",
+            Unit::Week => "週単位",
+            Unit::Month => "月単位",
+        }
     }
+
+    /// 設定ファイルに書く名前
+    pub fn id(self) -> &'static str {
+        match self {
+            Unit::Day => "day",
+            Unit::Week => "week",
+            Unit::Month => "month",
+        }
+    }
+
+    /// その日が入るマス
+    pub fn cell(self, day: NaiveDate) -> Period {
+        match self {
+            Unit::Day => (day, day),
+            Unit::Week => {
+                let week = week(day);
+                (week[0], week[6])
+            }
+            Unit::Month => month(first_day(day)),
+        }
+    }
+
+    /// 出す期間。日単位の表にまざる、前後の月の日は入れない
+    pub fn range(self, at: NaiveDate) -> Period {
+        match self {
+            Unit::Day => month(first_day(at)),
+            Unit::Week => {
+                let columns = week_columns(at);
+                let last = columns[2].last().or(columns[0].last());
+                (columns[0][0].0, last.map_or(at, |cell| cell.1))
+            }
+            Unit::Month => {
+                let months = year(at);
+                (months[0].0, months[11].1)
+            }
+        }
+    }
+
+    /// 前か次の期間に移る
+    pub fn turn(self, at: NaiveDate, next: bool) -> NaiveDate {
+        let months = match self {
+            Unit::Day => 1,
+            Unit::Week => 3,
+            Unit::Month => 12,
+        };
+        shift(at, if next { months } else { -months })
+    }
+}
+
+fn month(first: NaiveDate) -> Period {
+    let next = shift(first, 1);
+    (first, next.pred_opt().unwrap_or(first))
+}
+
+/// 前の月、その月、次の月の3列。中身は1週間ずつ。
+/// 月をまたぐ週は、月曜がある月に入れる。いちばん前の月だけは、1日が抜けないように、またぐ週も入れる
+pub fn week_columns(at: NaiveDate) -> [Vec<Period>; 3] {
+    [-1, 0, 1].map(|months| {
+        let first = shift(at, months);
+        let weeks = weeks(first).into_iter();
+        let weeks = weeks.filter(|week| months == -1 || week[0] >= first);
+        weeks.map(|week| (week[0], week[6])).collect()
+    })
+}
+
+/// その年の12か月
+pub fn year(at: NaiveDate) -> [Period; 12] {
+    let january = at.with_ordinal(1).unwrap_or(at);
+    std::array::from_fn(|i| month(shift(january, i as i32)))
 }
 
 /// 押したときに開くところ
@@ -287,15 +366,16 @@ pub fn first_day(date: NaiveDate) -> NaiveDate {
     date.with_day(1).unwrap_or(date)
 }
 
-/// 前の月か、次の月の1日
-pub fn turn(month: NaiveDate, next: bool) -> NaiveDate {
-    let one = Months::new(1);
-    let moved = if next {
-        month.checked_add_months(one)
+/// 何か月か前か後の月の1日
+fn shift(date: NaiveDate, months: i32) -> NaiveDate {
+    let first = first_day(date);
+    let size = Months::new(months.unsigned_abs());
+    let moved = if months < 0 {
+        first.checked_sub_months(size)
     } else {
-        month.checked_sub_months(one)
+        first.checked_add_months(size)
     };
-    moved.unwrap_or(month)
+    moved.unwrap_or(first)
 }
 
 /// その日が入る、月曜から始まる1週間
@@ -305,22 +385,11 @@ pub fn week(date: NaiveDate) -> [NaiveDate; 7] {
     std::array::from_fn(|i| monday + Days::new(i as u64))
 }
 
-/// 前の週か、次の週の月曜
-pub fn turn_week(date: NaiveDate, next: bool) -> NaiveDate {
-    let (monday, seven) = (week(date)[0], Days::new(7));
-    let moved = if next {
-        monday.checked_add_days(seven)
-    } else {
-        monday.checked_sub_days(seven)
-    };
-    moved.unwrap_or(monday)
-}
-
 /// その月が全部入る、月曜から始まる週の並び。前後の月の日もまざる
 pub fn weeks(month: NaiveDate) -> Vec<[NaiveDate; 7]> {
     let first = first_day(month);
     let start = week(first)[0];
-    let end = turn(first, true);
+    let end = shift(first, 1);
     let days: Vec<NaiveDate> = start.iter_days().take(7 * 6).collect();
     let weeks = days.as_chunks::<7>().0.iter();
     weeks.filter(|week| week[0] < end).copied().collect()
@@ -347,19 +416,34 @@ mod tests {
     }
 
     #[test]
-    fn 年をまたいで月を移る() {
-        assert_eq!(turn(day("2026-12-01"), true), day("2027-01-01"));
-        assert_eq!(turn(day("2027-01-01"), false), day("2026-12-01"));
-        assert_eq!(first_day(day("2026-12-31")), day("2026-12-01"));
+    fn 年をまたいで移る() {
+        assert_eq!(Unit::Day.turn(day("2026-12-31"), true), day("2027-01-01"));
+        assert_eq!(Unit::Day.turn(day("2027-01-31"), false), day("2026-12-01"));
+        assert_eq!(Unit::Week.turn(day("2026-12-31"), true), day("2027-03-01"));
+        assert_eq!(Unit::Month.turn(day("2026-12-31"), true), day("2027-12-01"));
     }
 
     #[test]
-    fn 年をまたいで週を移る() {
-        let days = week(day("2027-01-01"));
-        assert_eq!(days[0], day("2026-12-28"));
-        assert_eq!(days[6], day("2027-01-03"));
-        assert_eq!(turn_week(day("2027-01-01"), true), day("2027-01-04"));
-        assert_eq!(turn_week(day("2027-01-01"), false), day("2026-12-21"));
+    fn 三か月を週に分けると抜けも重なりもない() {
+        for at in ["2026-12-31", "2027-02-01", "2027-03-15", "2028-02-29"] {
+            let cells = week_columns(day(at)).concat();
+            for pair in cells.windows(2) {
+                assert_eq!(pair[0].1.succ_opt(), Some(pair[1].0), "{at}");
+            }
+            // 3か月の最初の日と最後の日が、どちらも入っている
+            let (start, end) = Unit::Week.range(day(at));
+            assert!(start <= shift(day(at), -1), "{at}");
+            assert!(end >= month(shift(day(at), 1)).1, "{at}");
+        }
+    }
+
+    #[test]
+    fn 一年と一マスの範囲() {
+        let range = (day("2028-01-01"), day("2028-12-31"));
+        assert_eq!(Unit::Month.range(day("2028-02-10")), range);
+        assert_eq!(year(day("2028-02-10"))[1].1, day("2028-02-29"));
+        let week = (day("2026-12-28"), day("2027-01-03"));
+        assert_eq!(Unit::Week.cell(day("2027-01-01")), week);
     }
 
     #[test]
@@ -423,18 +507,18 @@ mod tests {
         let found = collect(&[person], &[project], &[minutes], day("2026-12-31"));
         let list: Vec<String> = found
             .iter()
-            .map(|e| format!("{} {} {}／{}", e.date, e.kind.mark(), e.title, e.note))
+            .map(|e| format!("{} {} {}／{}", e.date, e.kind.name(), e.title, e.note))
             .collect();
         assert_eq!(
             list,
             [
-                "2026-12-08 決 区切る／作る",
-                "2026-12-16 話 甲／話した",
-                "2026-12-22 議 定例／続ける",
-                "2026-12-28 約 調べる（12/28まで）／定例",
-                "2027-01-08 約 送る（1/8まで）／甲（自分から）",
-                "2027-01-20 期 発表する／甲",
-                "2027-02-26 期 作る／プロジェクト",
+                "2026-12-08 決定 区切る／作る",
+                "2026-12-16 1on1 甲／話した",
+                "2026-12-22 議事録 定例／続ける",
+                "2026-12-28 約束 調べる（12/28まで）／定例",
+                "2027-01-08 約束 送る（1/8まで）／甲（自分から）",
+                "2027-01-20 期限 発表する／甲",
+                "2027-02-26 期限 作る／プロジェクト",
             ]
         );
     }

@@ -32,6 +32,9 @@ pub struct Theme {
     pub code_bg: u32,
     /// 行の中のコードの文字
     pub code_text: u32,
+    /// カレンダーの種類の色。期限、約束、1on1、議事録、決定の順（calendar.rs の Kind::ALL）。
+    /// テーマを変えても見分け方が変わらないように、赤、黄、緑、青、紫の順はそろえる
+    pub kinds: [u32; 5],
 }
 
 impl Theme {
@@ -61,6 +64,7 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0x37373d,
         code_bg: 0x2a2a2a,
         code_text: 0xce9178,
+        kinds: [0xf0625d, 0xd9a441, 0x4ec28f, 0x4daafc, 0xc586e0],
     },
     Theme {
         id: "dracula",
@@ -77,6 +81,7 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0x44475a,
         code_bg: 0x343746,
         code_text: 0x50fa7b,
+        kinds: [0xff6e6e, 0xffb86c, 0x50fa7b, 0x8be9fd, 0xbd93f9],
     },
     Theme {
         id: "solarized-dark",
@@ -93,6 +98,7 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0x0d4654,
         code_bg: 0x073642,
         code_text: 0x2aa198,
+        kinds: [0xea6a5e, 0xc99a1c, 0x3fb08a, 0x3a9fe0, 0xa68af0],
     },
     // ---- 明るいテーマ ----
     Theme {
@@ -110,6 +116,7 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0xd6e4f2,
         code_bg: 0xf0f0f0,
         code_text: 0xa31515,
+        kinds: [0xcd3131, 0xa86f00, 0x14804a, 0x0066bf, 0x8a2fb0],
     },
     Theme {
         id: "dayfox",
@@ -126,6 +133,7 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0xd0c3d8,
         code_bg: 0xe7e0dc,
         code_text: 0xa5222f,
+        kinds: [0xb3202f, 0xa86200, 0x2f7048, 0x2848a9, 0x8a3fd0],
     },
     Theme {
         id: "solarized-light",
@@ -142,6 +150,7 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0xdad2bb,
         code_bg: 0xeee8d5,
         code_text: 0x1a756e,
+        kinds: [0xcf3a2f, 0x966f00, 0x1f7f62, 0x1a6fa8, 0x7a4fb8],
     },
     Theme {
         id: "github-light",
@@ -158,6 +167,7 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0xddf4ff,
         code_bg: 0xeff1f3,
         code_text: 0x0a3069,
+        kinds: [0xcf222e, 0x9a6700, 0x1a7f37, 0x0969da, 0x8250df],
     },
     // ---- 落ち着いた明るいテーマ。真っ白と真っ黒を避け、長く読んでも疲れにくくする ----
     Theme {
@@ -175,6 +185,7 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0xd6dee6,
         code_bg: 0xefefe9,
         code_text: 0x8a4b2a,
+        kinds: [0xb3413a, 0xa06c14, 0x47794a, 0x2d6293, 0x7f4f9c],
     },
     Theme {
         id: "linen",
@@ -191,6 +202,7 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0xdcd8c4,
         code_bg: 0xf1ebdd,
         code_text: 0x8a4a32,
+        kinds: [0xad4638, 0x9c6c14, 0x507a40, 0x2f6680, 0x80508c],
     },
     Theme {
         id: "sage",
@@ -207,6 +219,7 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0xcbdac8,
         code_bg: 0xeaefe6,
         code_text: 0x7a5128,
+        kinds: [0xb0483c, 0x966a10, 0x3f7d4a, 0x2b6791, 0x7f5196],
     },
     Theme {
         id: "fog",
@@ -223,6 +236,7 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0xcbd8e4,
         code_bg: 0xe9edf1,
         code_text: 0x6b4f7d,
+        kinds: [0xb0444a, 0x996a18, 0x35795a, 0x2f66a3, 0x7f519f],
     },
     // ---- やわらかい色のテーマ ----
     Theme {
@@ -240,6 +254,7 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0xffc9d9,
         code_bg: 0xffebf1,
         code_text: 0xa8324a,
+        kinds: [0xcf2f4a, 0xa9660a, 0x2f8058, 0x3a6cb8, 0x9340b0],
     },
     Theme {
         id: "lavender",
@@ -256,6 +271,7 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0xdccbf5,
         code_bg: 0xf2ebfc,
         code_text: 0x7a3fa8,
+        kinds: [0xc8324f, 0xa0680a, 0x2a7d5a, 0x2f66c4, 0x9440c4],
     },
     Theme {
         id: "greige",
@@ -272,6 +288,7 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0xd3c8ba,
         code_bg: 0xede8e1,
         code_text: 0x7a5238,
+        kinds: [0xa8463a, 0x966a18, 0x567642, 0x3f668c, 0x80507c],
     },
     Theme {
         id: "sky-blue",
@@ -288,6 +305,7 @@ pub static THEMES: &[Theme] = &[
         selected_bg: 0xb5ddf6,
         code_bg: 0xe6f4fd,
         code_text: 0x1d5fa8,
+        kinds: [0xc63642, 0x9c6a08, 0x1a7d58, 0x0a68b0, 0x804cc0],
     },
 ];
 
@@ -348,6 +366,11 @@ mod tests {
                 ("コード", t.code_text, t.code_bg),
                 ("コードブロック", t.text, t.code_bg),
                 ("ラベル", t.muted, t.code_bg),
+                ("期限の色", t.kinds[0], t.bg),
+                ("約束の色", t.kinds[1], t.bg),
+                ("1on1の色", t.kinds[2], t.bg),
+                ("議事録の色", t.kinds[3], t.bg),
+                ("決定の色", t.kinds[4], t.bg),
                 ("一覧のファイル", t.text, t.sidebar_bg),
                 ("一覧のフォルダ", t.muted, t.sidebar_bg),
                 ("一覧の選択中", t.strong, t.selected_bg),

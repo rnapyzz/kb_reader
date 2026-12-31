@@ -31,8 +31,8 @@ pub struct Config {
     pub hidden_menus: Option<Vec<String>>,
     /// カレンダーに出さない種類（名前は calendar.rs の id）
     pub hidden_kinds: Option<Vec<String>>,
-    /// カレンダーを週ごとに出すか
-    pub calendar_week: Option<bool>,
+    /// カレンダーの1マスの大きさ（名前は calendar.rs の Unit の id）
+    pub calendar_unit: Option<String>,
     /// ブックマーク。開いたフォルダの場所ごとに分ける（書き方は bookmarks.rs）
     pub bookmarks: Option<BTreeMap<String, Vec<String>>>,
 }
