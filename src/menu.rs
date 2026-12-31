@@ -14,12 +14,23 @@ impl Menu {
     pub const ALL: [Menu; 4] = [Menu::Today, Menu::Projects, Menu::People, Menu::Meetings];
 
     /// 画面に出す名前
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Menu::Today => "今日",
             Menu::Projects => "プロジェクト一覧",
             Menu::People => "メンバー",
             Menu::Meetings => "議事録",
+        }
+    }
+
+    /// 開くキー。番号は、左の一覧に並べる順（ALL）に合わせる。
+    /// 左の一覧、設定の一覧、キーの登録のどれも、ここを見る
+    pub const fn keys(self) -> &'static str {
+        match self {
+            Menu::Today => "Cmd+1",
+            Menu::Projects => "Cmd+2",
+            Menu::People => "Cmd+3",
+            Menu::Meetings => "Cmd+4",
         }
     }
 
@@ -63,6 +74,13 @@ mod tests {
         assert!(!is_hidden(&hidden, Menu::Projects));
         toggle(&mut hidden, Menu::People);
         assert_eq!(hidden, ["today"]);
+    }
+
+    #[test]
+    fn キーの番号は並び順と同じ() {
+        for (i, menu) in Menu::ALL.into_iter().enumerate() {
+            assert_eq!(menu.keys(), format!("Cmd+{}", i + 1));
+        }
     }
 
     #[test]

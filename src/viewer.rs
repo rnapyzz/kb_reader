@@ -77,6 +77,9 @@ const COLUMN_WIDTH: f32 = 48.;
 /// ミニマップの幅（rem）
 const MINIMAP_WIDTH: f32 = 7.5;
 
+/// 付箋のファイルを開くキー
+const NOTES_KEYS: &str = "Cmd+5";
+
 /// プロジェクトの一覧の幅の上限（rem）
 const PROJECTS_WIDTH: f32 = 56.;
 
@@ -94,6 +97,7 @@ actions!(
         ShowPeople,
         ShowToday,
         ShowMeetings,
+        ShowNotes,
         ClosePicture,
         NewNote,
         Search,
@@ -109,16 +113,18 @@ actions!(
 
 /// キーと操作を結びつける。secondary は Mac なら cmd、Windows なら ctrl
 pub fn bind_keys(cx: &mut App) {
+    let of = |keys: &str| keys.replace("Cmd+", "secondary-");
     cx.bind_keys([
         KeyBinding::new("secondary-=", ZoomIn, None),
         KeyBinding::new("secondary-+", ZoomIn, None),
         KeyBinding::new("secondary--", ZoomOut, None),
         KeyBinding::new("secondary-0", ZoomReset, None),
         KeyBinding::new("secondary-[", GoBack, None),
-        KeyBinding::new("secondary-1", ShowProjects, None),
-        KeyBinding::new("secondary-2", ShowPeople, None),
-        KeyBinding::new("secondary-3", ShowToday, None),
-        KeyBinding::new("secondary-4", ShowMeetings, None),
+        KeyBinding::new(&of(Menu::Projects.keys()), ShowProjects, None),
+        KeyBinding::new(&of(Menu::People.keys()), ShowPeople, None),
+        KeyBinding::new(&of(Menu::Today.keys()), ShowToday, None),
+        KeyBinding::new(&of(Menu::Meetings.keys()), ShowMeetings, None),
+        KeyBinding::new(&of(NOTES_KEYS), ShowNotes, None),
         KeyBinding::new("escape", ClosePicture, None),
         KeyBinding::new("secondary-n", NewNote, None),
         KeyBinding::new("secondary-p", Search, None),
@@ -745,39 +751,50 @@ impl Viewer {
                 cx.notify();
             }))
             .child("検索")
-            .child(
-                div()
-                    .text_color(rgb(self.theme.muted))
-                    .child(if cfg!(target_os = "macos") {
-                        "⌘P"
-                    } else {
-                        "Ctrl+P"
-                    }),
-            )
+            .child(key_hint("Cmd+P", self.theme))
+    }
+
+    /// キーで開く付箋のファイル。2つあるときは、01-private でないほう
+    fn main_notes(&self) -> Option<&NoteFile> {
+        let files = &self.note_files;
+        files.iter().find(|f| !f.is_private).or(files.first())
+    }
+
+    fn open_notes(&mut self, path: PathBuf) {
+        self.open(path);
+        // もう開いているときに押したら、外したばかりのものを片づける
+        self.checked.clear();
     }
 
     /// 付箋のファイルへの入口。まだ拾われていない数をつける
     fn render_note_links(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let main = self.main_notes().map(|file| &file.path);
         let link = |(i, file): (usize, &NoteFile)| {
             let path = file.path.clone();
             let is_open = self.selected.as_ref() == Some(&file.path);
             link_row("notes", i, is_open, self.theme)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open(path.clone());
-                    // もう開いているときに押したら、外したばかりのものを片づける
-                    this.checked.clear();
+                    this.open_notes(path.clone());
                     cx.notify();
                 }))
-                .child(if file.is_private {
-                    "付箋（01-private）"
-                } else {
-                    "付箋"
-                })
                 .child(
                     div()
-                        .text_color(rgb(self.theme.muted))
-                        .child(file.open.to_string()),
+                        .flex()
+                        .gap_2()
+                        .child(if file.is_private {
+                            "付箋（01-private）"
+                        } else {
+                            "付箋"
+                        })
+                        .child(
+                            div()
+                                .text_color(rgb(self.theme.muted))
+                                .child(file.open.to_string()),
+                        ),
                 )
+                .when(main == Some(&file.path), |row| {
+                    row.child(key_hint(NOTES_KEYS, self.theme))
+                })
                 .into_any_element()
         };
         self.note_files.iter().enumerate().map(link).collect()
@@ -2208,6 +2225,12 @@ impl Render for Viewer {
                 this.open_menu(Menu::Meetings);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &ShowNotes, _, cx| {
+                if let Some(file) = this.main_notes() {
+                    this.open_notes(file.path.clone());
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|this, _: &ClosePicture, window, cx| {
                 // 重なっているときは、手前の設定から閉じる
                 if this.settings_open {
@@ -2490,6 +2513,14 @@ fn link_row(
             d.bg(rgb(theme.selected_bg)).text_color(rgb(theme.strong))
         })
         .hover(|s| s.bg(rgb(theme.hover_bg)))
+}
+
+/// 入口の右端に薄く出す、開くためのキー
+fn key_hint(keys: &str, theme: &Theme) -> Div {
+    div()
+        .flex_none()
+        .text_color(rgb(theme.muted))
+        .child(settings_view::key_label(keys))
 }
 
 /// 曜日の1文字

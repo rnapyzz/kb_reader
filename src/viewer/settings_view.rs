@@ -9,10 +9,11 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         "開く",
         &[
             ("Cmd+P", "検索"),
-            ("Cmd+3", "今日"),
-            ("Cmd+1", "プロジェクト一覧"),
-            ("Cmd+2", "メンバー"),
-            ("Cmd+4", "議事録"),
+            (Menu::Today.keys(), Menu::Today.name()),
+            (Menu::Projects.keys(), Menu::Projects.name()),
+            (Menu::People.keys(), Menu::People.name()),
+            (Menu::Meetings.keys(), Menu::Meetings.name()),
+            (NOTES_KEYS, "付箋"),
             ("Cmd+[", "戻る"),
             ("Cmd+R", "読み直す"),
         ],
@@ -41,7 +42,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
 ];
 
 /// パソコンに合わせたキーの書き方。Mac は `⇧⌘M`、Windows は `Ctrl+Shift+M`
-fn key_label(keys: &str) -> String {
+pub(super) fn key_label(keys: &str) -> String {
     if !cfg!(target_os = "macos") {
         return keys.replace("Cmd", "Ctrl");
     }
