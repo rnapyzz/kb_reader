@@ -161,7 +161,7 @@ impl Today {
 }
 
 /// 約束の行を読む。自分の約束なら true。だれのか書いていないものは、落とさないように自分のほうに入れる
-fn promise(
+pub fn promise(
     name: &str,
     source: Source,
     file: &Path,

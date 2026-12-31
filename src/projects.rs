@@ -9,7 +9,10 @@ use std::{
 
 use chrono::{DateTime, Local, NaiveDate};
 
-use crate::markdown::{self, Block, Document, Marker, inline};
+use crate::{
+    markdown::{self, Block, Document, Marker, inline},
+    people::leading_date,
+};
 
 /// プロジェクト1つ分
 #[derive(Debug, PartialEq)]
@@ -29,6 +32,8 @@ pub struct Project {
     pub next: Vec<String>,
     /// 「まだ決めていないこと」
     pub undecided: Vec<String>,
+    /// 「決定事項」のうち、日付で始まるもの。日付は文から外してある
+    pub decisions: Vec<(NaiveDate, String)>,
     /// フォルダの中のファイルを、最後に変えた日
     pub updated: Option<NaiveDate>,
 }
@@ -90,7 +95,7 @@ fn sort(projects: &mut [Project]) {
 }
 
 /// 読んだ `概要.md` から抜き出す。`種類: プロジェクト` でなければ None（領域の概要など）
-fn from_document(path: &Path, doc: &Document) -> Option<Project> {
+pub fn from_document(path: &Path, doc: &Document) -> Option<Project> {
     let field = |key: &str| {
         doc.frontmatter
             .iter()
@@ -134,6 +139,15 @@ fn from_document(path: &Path, doc: &Document) -> Option<Project> {
             .into_iter()
             .filter(|(marker, text)| **marker != Marker::Task(true) && !text.is_empty())
             .map(|(_, text)| text)
+            .collect(),
+        decisions: items(doc, "決定事項")
+            .into_iter()
+            .filter_map(|(_, text)| {
+                let date = leading_date(&text)?;
+                let rest = text.trim_start().get("YYYY-MM-DD".len()..)?;
+                let rest = rest.trim_start_matches(['：', ':', ' ', '　']);
+                Some((date, rest.to_string()))
+            })
             .collect(),
         updated: None,
     })

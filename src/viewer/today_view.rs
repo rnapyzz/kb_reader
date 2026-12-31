@@ -2,16 +2,16 @@
 
 use super::people_view::{Tab, big_title, file_row, muted, panel};
 use super::*;
-use crate::meetings;
-use crate::people::{self, days_since};
+use crate::meetings::{self, Minutes};
+use crate::people::{self, Person, days_since};
 use crate::today::{Owner, Promise, Source, Today};
 
 /// 約束の期限が、あと何日になったら目立たせるか
 const SOON: i64 = 3;
 
 impl Viewer {
-    /// 今日の画面に出すものを、ファイルから集め直す。設定で隠しているものの分は集めない
-    pub(super) fn load_today(&self) -> Today {
+    /// メンバー、プロジェクト、議事録を読む。設定で隠しているものの分は、空にする
+    pub(super) fn load_records(&self) -> (Vec<Person>, Vec<Project>, Vec<Minutes>) {
         let today = Local::now().date_naive();
         // ファイルを渡さなければ、1つも見つからない
         let files = |menu| {
@@ -21,13 +21,20 @@ impl Viewer {
                 &[]
             }
         };
-        Today::collect(
-            &people::load(files(Menu::People), today),
-            &projects::load(files(Menu::Projects)),
-            &meetings::load(files(Menu::Meetings)),
-            today,
-            |file| self.checked_in(file),
+        (
+            people::load(files(Menu::People), today),
+            projects::load(files(Menu::Projects)),
+            meetings::load(files(Menu::Meetings)),
         )
+    }
+
+    /// 今日の画面に出すものを、ファイルから集め直す
+    pub(super) fn load_today(&self) -> Today {
+        let (people, projects, meetings) = self.load_records();
+        let today = Local::now().date_naive();
+        Today::collect(&people, &projects, &meetings, today, |file| {
+            self.checked_in(file)
+        })
     }
 
     pub(super) fn open_today(&mut self) {

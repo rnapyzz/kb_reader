@@ -1,4 +1,4 @@
-//! 左の一覧の上に並ぶ入口（今日、プロジェクト一覧、メンバー、議事録）。
+//! 左の一覧の上に並ぶ入口（今日、プロジェクト一覧、メンバー、議事録、カレンダー）。
 //! 使わないものは、設定で1つずつ隠せる
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -7,11 +7,18 @@ pub enum Menu {
     Projects,
     People,
     Meetings,
+    Calendar,
 }
 
 impl Menu {
     /// 左の一覧に並べる順
-    pub const ALL: [Menu; 4] = [Menu::Today, Menu::Projects, Menu::People, Menu::Meetings];
+    pub const ALL: [Menu; 5] = [
+        Menu::Today,
+        Menu::Projects,
+        Menu::People,
+        Menu::Meetings,
+        Menu::Calendar,
+    ];
 
     /// 画面に出す名前
     pub const fn name(self) -> &'static str {
@@ -20,6 +27,7 @@ impl Menu {
             Menu::Projects => "プロジェクト一覧",
             Menu::People => "メンバー",
             Menu::Meetings => "議事録",
+            Menu::Calendar => "カレンダー",
         }
     }
 
@@ -31,6 +39,7 @@ impl Menu {
             Menu::Projects => "Cmd+2",
             Menu::People => "Cmd+3",
             Menu::Meetings => "Cmd+4",
+            Menu::Calendar => "Cmd+5",
         }
     }
 
@@ -41,6 +50,7 @@ impl Menu {
             Menu::Projects => "projects",
             Menu::People => "people",
             Menu::Meetings => "meetings",
+            Menu::Calendar => "calendar",
         }
     }
 }
@@ -85,9 +95,9 @@ mod tests {
 
     #[test]
     fn 知らない名前は残しておく() {
-        let mut hidden = vec!["calendar".to_string()];
+        let mut hidden = vec!["someday".to_string()];
         toggle(&mut hidden, Menu::Meetings);
         toggle(&mut hidden, Menu::Meetings);
-        assert_eq!(hidden, ["calendar"]);
+        assert_eq!(hidden, ["someday"]);
     }
 }

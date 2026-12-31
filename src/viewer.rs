@@ -1,8 +1,10 @@
 //! ビューワーの画面。左にツリー、右に選んだファイルの本文を出す
 
 mod bookmarks_view;
+mod calendar_view;
 mod list_view;
 mod meetings_view;
+mod memo_box;
 mod menu_view;
 mod outline_view;
 mod people_view;
@@ -51,6 +53,7 @@ use crate::selection::{Piece, Position, Selection, word_at};
 use crate::theme::{self, THEMES, Theme};
 use crate::today::Today;
 use crate::tree::{self, Node};
+use calendar_view::Calendar;
 use list_view::List;
 use meetings_view::Meetings;
 use people_view::{Current, People};
@@ -78,7 +81,9 @@ const COLUMN_WIDTH: f32 = 48.;
 const MINIMAP_WIDTH: f32 = 7.5;
 
 /// 付箋のファイルを開くキー
-const NOTES_KEYS: &str = "Cmd+5";
+const NOTES_KEYS: &str = "Cmd+6";
+/// ひとことメモの窓を開くキー
+const MEMO_KEYS: &str = "Cmd+Shift+N";
 
 /// プロジェクトの一覧の幅の上限（rem）
 const PROJECTS_WIDTH: f32 = 56.;
@@ -98,6 +103,8 @@ actions!(
         ShowToday,
         ShowMeetings,
         ShowNotes,
+        ShowCalendar,
+        WriteMemo,
         ClosePicture,
         NewNote,
         Search,
@@ -113,7 +120,10 @@ actions!(
 
 /// キーと操作を結びつける。secondary は Mac なら cmd、Windows なら ctrl
 pub fn bind_keys(cx: &mut App) {
-    let of = |keys: &str| keys.replace("Cmd+", "secondary-");
+    let of = |keys: &str| {
+        let keys = keys.replace("Cmd+", "secondary-");
+        keys.replace("Shift+", "shift-").to_lowercase()
+    };
     cx.bind_keys([
         KeyBinding::new("secondary-=", ZoomIn, None),
         KeyBinding::new("secondary-+", ZoomIn, None),
@@ -124,7 +134,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(&of(Menu::People.keys()), ShowPeople, None),
         KeyBinding::new(&of(Menu::Today.keys()), ShowToday, None),
         KeyBinding::new(&of(Menu::Meetings.keys()), ShowMeetings, None),
+        KeyBinding::new(&of(Menu::Calendar.keys()), ShowCalendar, None),
         KeyBinding::new(&of(NOTES_KEYS), ShowNotes, None),
+        KeyBinding::new(&of(MEMO_KEYS), WriteMemo, None),
         KeyBinding::new("escape", ClosePicture, None),
         KeyBinding::new("secondary-n", NewNote, None),
         KeyBinding::new("secondary-p", Search, None),
@@ -147,6 +159,8 @@ enum Page {
     People(Option<Current>),
     Today,
     Meetings(Option<PathBuf>),
+    /// 出していた月と、選んでいた日
+    Calendar(NaiveDate, Option<NaiveDate>),
     File(PathBuf),
 }
 
@@ -184,6 +198,15 @@ pub struct Viewer {
     today: Option<Today>,
     /// 議事録の画面。出しているあいだだけ入っている（そのとき selected は None）
     meetings: Option<Meetings>,
+    /// カレンダーの画面。出しているあいだだけ入っている（そのとき selected は None）
+    calendar: Option<Calendar>,
+    /// カレンダーに出さない種類
+    hidden_kinds: Vec<String>,
+    /// ひとことメモの窓を開いているか
+    memo_open: bool,
+    /// ひとことメモの入力欄。閉じても、書きかけの文字が残るようにここで持つ
+    memo_input: Entity<TextInput>,
+    memo_error: Option<String>,
     /// 議事録の一覧の絞り込み。議事録を開いて戻っても、文字が残るようにここで持つ
     meeting_filter: Entity<TextInput>,
     /// 付箋のファイル（あれば）。左の一覧の上に出す
@@ -285,6 +308,11 @@ impl Viewer {
             people: None,
             today: None,
             meetings: None,
+            calendar: None,
+            hidden_kinds: config.hidden_kinds.clone().unwrap_or_default(),
+            memo_open: false,
+            memo_input: cx.new(|cx| TextInput::new("思いついたこと、気づいたこと", cx)),
+            memo_error: None,
             meeting_filter,
             note_files: Vec::new(),
             draft: None,
@@ -343,6 +371,7 @@ impl Viewer {
         self.people = None;
         self.today = None;
         self.meetings = None;
+        self.calendar = None;
         self.draft = None;
         self.search = None;
         self.jump = None;
@@ -400,6 +429,9 @@ impl Viewer {
                 self.selecting = None;
             }
             self.meetings = Some(meetings);
+        }
+        if let Some(old) = &self.calendar {
+            self.calendar = Some(self.load_calendar(old.month, old.day));
         }
         // 消えたフォルダは、開いている印も外す
         self.expanded.retain(|dir| dir.is_dir());
@@ -468,6 +500,7 @@ impl Viewer {
         self.people = None;
         self.today = None;
         self.meetings = None;
+        self.calendar = None;
         self.notice = None;
         self.checked.clear();
         self.show_done_notes = false;
@@ -498,6 +531,9 @@ impl Viewer {
             self.history.push(Page::Today);
         } else if let Some(meetings) = &self.meetings {
             self.history.push(Page::Meetings(meetings.current.clone()));
+        } else if let Some(calendar) = &self.calendar {
+            let page = Page::Calendar(calendar.month, calendar.day);
+            self.history.push(page);
         } else if let Some(path) = self.selected.take() {
             self.history.push(Page::File(path));
         }
@@ -514,6 +550,7 @@ impl Viewer {
             Some(Page::People(current)) => self.show_people(current),
             Some(Page::Today) => self.show_today(),
             Some(Page::Meetings(current)) => self.show_meetings(current),
+            Some(Page::Calendar(month, day)) => self.show_calendar(month, day),
             None => {}
         }
     }
@@ -701,6 +738,7 @@ impl Viewer {
                     ),
             )
             .child(self.render_search_link(cx))
+            .child(self.render_memo_link(cx))
             .children(
                 Menu::ALL
                     .into_iter()
@@ -1233,6 +1271,9 @@ impl Viewer {
             return self
                 .render_meetings(meetings, back, &ctx, cx)
                 .into_any_element();
+        }
+        if let Some(calendar) = &self.calendar {
+            return self.render_calendar(calendar, back, cx).into_any_element();
         }
 
         div()
@@ -2225,6 +2266,14 @@ impl Render for Viewer {
                 this.open_menu(Menu::Meetings);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &ShowCalendar, _, cx| {
+                this.open_menu(Menu::Calendar);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &WriteMemo, window, cx| {
+                this.toggle_memo(window, cx);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &ShowNotes, _, cx| {
                 if let Some(file) = this.main_notes() {
                     this.open_notes(file.path.clone());
@@ -2294,6 +2343,7 @@ impl Render for Viewer {
             .children(self.zoomed.as_ref().map(|z| self.render_zoomed(z, cx)))
             .when(self.settings_open, |d| d.child(self.render_settings(cx)))
             .children(self.search.as_ref().map(|s| self.render_search(s, cx)))
+            .when(self.memo_open, |d| d.child(self.render_memo(cx)))
     }
 }
 

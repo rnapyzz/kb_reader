@@ -6,12 +6,14 @@
 )]
 
 mod bookmarks;
+mod calendar;
 mod checkbox;
 mod config;
 mod diagram;
 mod input;
 mod markdown;
 mod meetings;
+mod memo;
 mod menu;
 mod minimap;
 mod notes;

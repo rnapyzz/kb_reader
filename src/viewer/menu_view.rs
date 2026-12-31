@@ -1,4 +1,4 @@
-//! 左の一覧の入口（今日、プロジェクト一覧、メンバー、議事録）を開く・隠す。種類は menu.rs にある
+//! 左の一覧の入口（今日、プロジェクト一覧、メンバー、議事録、カレンダー）を開く・隠す。種類は menu.rs にある
 
 use super::*;
 use crate::menu;
@@ -18,6 +18,7 @@ impl Viewer {
             Menu::Projects => self.open_projects(),
             Menu::People => self.open_people(None),
             Menu::Meetings => self.open_meetings(None),
+            Menu::Calendar => self.open_calendar(),
         }
     }
 
@@ -28,6 +29,7 @@ impl Viewer {
             Menu::Projects => self.projects.is_some(),
             Menu::People => self.people.is_some(),
             Menu::Meetings => self.meetings.is_some(),
+            Menu::Calendar => self.calendar.is_some(),
         }
     }
 
@@ -44,13 +46,14 @@ impl Viewer {
                     Page::Projects => Menu::Projects,
                     Page::People(None) => Menu::People,
                     Page::Meetings(None) => Menu::Meetings,
+                    Page::Calendar(..) => Menu::Calendar,
                     Page::People(_) | Page::Meetings(_) | Page::File(_) => return true,
                 };
                 list != menu
             });
             // 1人分や1回分の画面を見ているときは、そのままにする
             let shows_list = match menu {
-                Menu::Today | Menu::Projects => self.is_open(menu),
+                Menu::Today | Menu::Projects | Menu::Calendar => self.is_open(menu),
                 Menu::People => self.people.as_ref().is_some_and(|p| p.current.is_none()),
                 Menu::Meetings => self.meetings.as_ref().is_some_and(|m| m.current.is_none()),
             };
@@ -64,7 +67,10 @@ impl Viewer {
                 }
             }
         }
-        // 「今日」には、隠したものの分を出さないので、集め直す
+        // 「今日」とカレンダーには、隠したものの分を出さないので、集め直す
+        if let Some(old) = &self.calendar {
+            self.calendar = Some(self.load_calendar(old.month, old.day));
+        }
         if self.today.is_some() {
             self.today = Some(self.load_today());
             self.selection = None;

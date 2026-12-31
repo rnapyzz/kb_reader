@@ -28,6 +28,7 @@ impl Viewer {
             return;
         }
         self.settings_open = false;
+        self.memo_open = false;
         let index = Index::load(&self.files);
         let input = cx.new(|cx| TextInput::new("ページの名前や、本文のことば", cx));
         input.read(cx).focus_handle.focus(window);

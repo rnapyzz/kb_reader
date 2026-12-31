@@ -13,6 +13,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             (Menu::Projects.keys(), Menu::Projects.name()),
             (Menu::People.keys(), Menu::People.name()),
             (Menu::Meetings.keys(), Menu::Meetings.name()),
+            (Menu::Calendar.keys(), Menu::Calendar.name()),
             (NOTES_KEYS, "付箋"),
             ("Cmd+[", "戻る"),
             ("Cmd+R", "読み直す"),
@@ -23,6 +24,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Cmd+D", "ブックマークをつける・外す"),
             ("Cmd+N", "付箋を貼る"),
+            (MEMO_KEYS, "メモを書く"),
             ("Cmd+C", "選んだ文字をコピー"),
             ("Cmd+A", "全部を選ぶ"),
         ],
@@ -59,6 +61,7 @@ impl Viewer {
             return;
         }
         self.search = None;
+        self.memo_open = false;
         self.settings_open = true;
         // Esc で閉じられるように、入力欄にあったキーの行き先を画面に戻す
         self.focus_handle.focus(window);
@@ -276,7 +279,7 @@ impl Viewer {
         };
         div()
             .child(div().flex().flex_wrap().children(Menu::ALL.map(row)))
-            .child(self.group("外すと、左の一覧と「今日」に出なくなります。ファイルは消えません"))
+            .child(self.group("外すと、「今日」とカレンダーにも出ません。ファイルは消えません"))
     }
 
     /// テーマの一覧の、明るいほうか暗いほう。押すとすぐに変わる

@@ -1,5 +1,5 @@
 //! AIへの付箋。本文の気になったところに貼ったひとことを、1つのファイルにためる。
-//! このアプリが書き込むのは、設定ファイルと、この付箋のファイルだけ。しかも末尾に足すだけで、前の中身は変えない
+//! 末尾に足すだけで、前の中身は変えない（ひとことメモの memo.rs も同じ）
 
 use std::{
     fs::{OpenOptions, read_to_string},
@@ -13,7 +13,7 @@ const FILE_NAME: &str = "AIへの付箋.md";
 /// 2026-12-23まで使っていた名前。この名前のファイルがあれば、名前を変えるまで、そのまま使う
 const OLD_NAME: &str = "AIへの付せん.md";
 /// とりあえずのメモ置き場。ここがあれば、付箋もここに置く
-const INBOX: &str = "00_inbox";
+pub const INBOX: &str = "00_inbox";
 /// 外に出さないフォルダ。この中のページへの付箋は、選んだ文ごと外に出てしまわないように、この中に置く
 const PRIVATE: &str = "01-private";
 /// 書き写す文の長さの上限（文字数）。場所が分かれば十分なので、長いものは途中で切る
@@ -101,19 +101,24 @@ pub fn add(page: &Path, root: &Path, quote: &str, comment: &str, time: &str) -> 
         .to_string_lossy()
         .replace('\\', "/");
 
-    let mut text = match read_to_string(&file) {
+    append(&file, HEADER, &format_note(&link, quote, comment, time))
+}
+
+/// ファイルの末尾に足す。まだないか空なら、先に header を書く
+pub fn append(file: &Path, header: &str, added: &str) -> io::Result<()> {
+    let mut text = match read_to_string(file) {
         // 最後が改行で終わっていなければ、前の行につながらないようにする
         Ok(old) if !old.is_empty() && !old.ends_with('\n') => "\n".to_string(),
         Ok(old) if !old.is_empty() => String::new(),
-        Ok(_) => HEADER.to_string(),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => HEADER.to_string(),
+        Ok(_) => header.to_string(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => header.to_string(),
         Err(e) => return Err(e),
     };
-    text.push_str(&format_note(&link, quote, comment, time));
+    text.push_str(added);
     OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&file)?
+        .open(file)?
         .write_all(text.as_bytes())
 }
 
