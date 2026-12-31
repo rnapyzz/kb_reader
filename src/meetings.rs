@@ -32,6 +32,8 @@ pub struct Minutes {
     pub people: Vec<String>,
     /// もとの書き起こしの名前。`[[ ]]` は外してある
     pub source: Option<String>,
+    /// `プロジェクト:` に書いてあること。書いていなければ空
+    pub project: String,
     doc: Document,
     /// 絞り込みで見る文字。会議の名前、日付、出た人、決まったこと
     key: String,
@@ -90,6 +92,7 @@ impl Minutes {
             date,
             people,
             source: source.filter(|text| !text.is_empty()),
+            project: field("プロジェクト").unwrap_or_default(),
             doc,
             key: String::new(),
         };
@@ -109,6 +112,11 @@ impl Minutes {
         normalize(query)
             .split_whitespace()
             .all(|word| self.key.contains(word))
+    }
+
+    /// 本文の全部
+    pub fn blocks(&self) -> &[Block] {
+        &self.doc.blocks
     }
 
     pub fn decided(&self) -> Vec<&Block> {

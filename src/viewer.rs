@@ -53,7 +53,7 @@ use crate::selection::{Piece, Position, Selection, word_at};
 use crate::theme::{self, THEMES, Theme};
 use crate::today::Today;
 use crate::tree::{self, Node};
-use calendar_view::Calendar;
+use calendar_view::{Calendar, Span};
 use list_view::List;
 use meetings_view::Meetings;
 use people_view::{Current, People};
@@ -160,7 +160,7 @@ enum Page {
     Today,
     Meetings(Option<PathBuf>),
     /// 出していた月と、選んでいた日
-    Calendar(NaiveDate, Option<NaiveDate>),
+    Calendar(Span),
     File(PathBuf),
 }
 
@@ -431,7 +431,7 @@ impl Viewer {
             self.meetings = Some(meetings);
         }
         if let Some(old) = &self.calendar {
-            self.calendar = Some(self.load_calendar(old.month, old.day));
+            self.calendar = Some(self.load_calendar(old.span.clone()));
         }
         // 消えたフォルダは、開いている印も外す
         self.expanded.retain(|dir| dir.is_dir());
@@ -532,7 +532,7 @@ impl Viewer {
         } else if let Some(meetings) = &self.meetings {
             self.history.push(Page::Meetings(meetings.current.clone()));
         } else if let Some(calendar) = &self.calendar {
-            let page = Page::Calendar(calendar.month, calendar.day);
+            let page = Page::Calendar(calendar.span.clone());
             self.history.push(page);
         } else if let Some(path) = self.selected.take() {
             self.history.push(Page::File(path));
@@ -550,7 +550,7 @@ impl Viewer {
             Some(Page::People(current)) => self.show_people(current),
             Some(Page::Today) => self.show_today(),
             Some(Page::Meetings(current)) => self.show_meetings(current),
-            Some(Page::Calendar(month, day)) => self.show_calendar(month, day),
+            Some(Page::Calendar(span)) => self.show_calendar(span),
             None => {}
         }
     }

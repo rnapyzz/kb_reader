@@ -1,4 +1,4 @@
-//! 設定ファイル。開くフォルダの場所、文字の大きさ、テーマ、ミニマップと左の一覧の出し方、一覧の並び順、ブックマーク、隠したメニュー、カレンダーに出さない種類を覚えておく。
+//! 設定ファイル。開くフォルダの場所、文字の大きさ、テーマ、ミニマップと左の一覧の出し方、一覧の並び順、ブックマーク、隠したメニュー、カレンダーの出し方を覚えておく。
 //! 置き場所は OS の決まった場所（Mac なら ~/Library/Application Support/kb_reader/config.toml）
 
 use std::{
@@ -31,6 +31,8 @@ pub struct Config {
     pub hidden_menus: Option<Vec<String>>,
     /// カレンダーに出さない種類（名前は calendar.rs の id）
     pub hidden_kinds: Option<Vec<String>>,
+    /// カレンダーを週ごとに出すか
+    pub calendar_week: Option<bool>,
     /// ブックマーク。開いたフォルダの場所ごとに分ける（書き方は bookmarks.rs）
     pub bookmarks: Option<BTreeMap<String, Vec<String>>>,
 }

@@ -69,7 +69,7 @@ impl Viewer {
         }
         // 「今日」とカレンダーには、隠したものの分を出さないので、集め直す
         if let Some(old) = &self.calendar {
-            self.calendar = Some(self.load_calendar(old.month, old.day));
+            self.calendar = Some(self.load_calendar(old.span.clone()));
         }
         if self.today.is_some() {
             self.today = Some(self.load_today());

@@ -1,15 +1,19 @@
 //! 記録のカレンダー。プロジェクト、メンバー、議事録に書いてある日付を集めて、日ごとに並べる。
 //! 予定表ではないので、書いてあるもの以外は出さない
 
-use std::path::PathBuf;
+use std::{
+    cmp::Reverse,
+    path::{Path, PathBuf},
+};
 
 use chrono::{Datelike, Days, Months, NaiveDate};
 
 use crate::{
-    markdown::inline,
+    markdown::{Block, inline},
     meetings::Minutes,
     people::{Person, first_line},
     projects::{Deadline, Project},
+    search::normalize,
     today::{Source, promise},
 };
 
@@ -89,6 +93,60 @@ pub struct Entry {
     /// だれの、どのプロジェクトの、何の話か
     pub note: String,
     pub place: Place,
+    /// 関係するプロジェクト（`概要.md` の場所）。絞り込みに使う
+    pub projects: Vec<PathBuf>,
+}
+
+/// プロジェクトの名前。文の中に出てくるかを探す
+struct Names<'a>(Vec<(String, &'a Path)>);
+
+impl<'a> Names<'a> {
+    fn new(projects: &'a [Project]) -> Self {
+        let names = projects.iter().map(|p| (normalize(&p.name), &*p.path));
+        // 1文字の名前は、関係のない文にも出てくるので探さない
+        let mut names: Vec<_> = names.filter(|(n, _)| n.chars().count() > 1).collect();
+        names.sort_by_key(|(name, _)| Reverse(name.len()));
+        Names(names)
+    }
+
+    /// `[[作る/概要]]` のようなリンクも、名前が入っているので見つかる
+    fn find(&self, text: &str) -> Vec<PathBuf> {
+        let text = normalize(text);
+        // 「サイト改善」と書いてあるときに、「サイト」まで見つけないように、長い名前から探して、重なりを除く
+        let mut found: Vec<(usize, usize, &Path)> = Vec::new();
+        for (name, path) in &self.0 {
+            for (at, _) in text.match_indices(name.as_str()) {
+                let end = at + name.len();
+                let is_inside = |&(from, to, _): &(usize, usize, &Path)| {
+                    from <= at && end <= to && end - at < to - from
+                };
+                if !found.iter().any(is_inside) {
+                    found.push((at, end, path));
+                }
+            }
+        }
+        let mut paths: Vec<PathBuf> = found.iter().map(|(.., path)| path.to_path_buf()).collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
+    fn find_in<'b>(&self, blocks: impl IntoIterator<Item = &'b Block>) -> Vec<PathBuf> {
+        let mut text = String::new();
+        for block in blocks {
+            let lines: Vec<&String> = match block {
+                Block::Heading { text, .. } | Block::ListItem { text, .. } => vec![text],
+                Block::Paragraph(lines) | Block::Quote(lines) => lines.iter().collect(),
+                Block::Table(rows) => rows.iter().flatten().collect(),
+                Block::Code { .. } | Block::Rule => Vec::new(),
+            };
+            for line in lines {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        self.find(&text)
+    }
 }
 
 /// 日付のついたものを全部集めて、日付の順に並べる
@@ -98,6 +156,7 @@ pub fn collect(
     meetings: &[Minutes],
     today: NaiveDate,
 ) -> Vec<Entry> {
+    let names = Names::new(projects);
     let mut found = Vec::new();
     for person in people {
         let profile = || Place::Profile(person.path.clone());
@@ -110,6 +169,11 @@ pub fn collect(
                     title: inline(goal.name).0,
                     note: person.name.clone(),
                     place: profile(),
+                    projects: {
+                        let mut paths = names.find(goal.name);
+                        paths.extend(names.find_in(goal.blocks.iter().copied()));
+                        paths
+                    },
                 });
             }
         }
@@ -122,6 +186,7 @@ pub fn collect(
                 title: person.name.clone(),
                 note: first_line(&meeting.blocks),
                 place: one_on_one(),
+                projects: names.find_in(meeting.blocks.iter().copied()),
             });
         }
         if let Some((file, _)) = &person.record {
@@ -145,12 +210,21 @@ pub fn collect(
                     title: inline(&promise.shown).0,
                     note: format!("{}（{who}）", person.name),
                     place: one_on_one(),
+                    projects: names.find_in([block]),
                 });
             }
         }
     }
     for minutes in meetings {
         let place = || Place::Meeting(minutes.path.clone());
+        // `プロジェクト:` に書いてあれば、それだけを使う。宿題も、その会議のプロジェクトのものにする
+        let about = if minutes.project.is_empty() {
+            let mut paths = names.find(&minutes.title);
+            paths.extend(names.find_in(minutes.blocks()));
+            paths
+        } else {
+            names.find(&minutes.project)
+        };
         if let Some(date) = minutes.date {
             found.push(Entry {
                 date,
@@ -158,6 +232,7 @@ pub fn collect(
                 title: minutes.title.clone(),
                 note: minutes.decisions().into_iter().next().unwrap_or_default(),
                 place: place(),
+                projects: about.clone(),
             });
         }
         // 「今日」と同じで、会議の宿題は自分の分だけ
@@ -174,6 +249,7 @@ pub fn collect(
                     title: inline(&promise.shown).0,
                     note: minutes.title.clone(),
                     place: place(),
+                    projects: about.clone(),
                 });
             }
         }
@@ -187,6 +263,7 @@ pub fn collect(
                 title: project.name.clone(),
                 note: "プロジェクト".to_string(),
                 place: place(),
+                projects: vec![project.path.clone()],
             });
         }
         // 終わったプロジェクトの決定も、振り返るときに要るので出す
@@ -197,6 +274,7 @@ pub fn collect(
                 title: text.clone(),
                 note: project.name.clone(),
                 place: place(),
+                projects: vec![project.path.clone()],
             });
         }
     }
@@ -220,11 +298,28 @@ pub fn turn(month: NaiveDate, next: bool) -> NaiveDate {
     moved.unwrap_or(month)
 }
 
+/// その日が入る、月曜から始まる1週間
+pub fn week(date: NaiveDate) -> [NaiveDate; 7] {
+    let back = Days::new(date.weekday().num_days_from_monday() as u64);
+    let monday = date.checked_sub_days(back).unwrap_or(date);
+    std::array::from_fn(|i| monday + Days::new(i as u64))
+}
+
+/// 前の週か、次の週の月曜
+pub fn turn_week(date: NaiveDate, next: bool) -> NaiveDate {
+    let (monday, seven) = (week(date)[0], Days::new(7));
+    let moved = if next {
+        monday.checked_add_days(seven)
+    } else {
+        monday.checked_sub_days(seven)
+    };
+    moved.unwrap_or(monday)
+}
+
 /// その月が全部入る、月曜から始まる週の並び。前後の月の日もまざる
 pub fn weeks(month: NaiveDate) -> Vec<[NaiveDate; 7]> {
     let first = first_day(month);
-    let blank = first.weekday().num_days_from_monday() as u64;
-    let start = first.checked_sub_days(Days::new(blank)).unwrap_or(first);
+    let start = week(first)[0];
     let end = turn(first, true);
     let days: Vec<NaiveDate> = start.iter_days().take(7 * 6).collect();
     let weeks = days.as_chunks::<7>().0.iter();
@@ -256,6 +351,51 @@ mod tests {
         assert_eq!(turn(day("2026-12-01"), true), day("2027-01-01"));
         assert_eq!(turn(day("2027-01-01"), false), day("2026-12-01"));
         assert_eq!(first_day(day("2026-12-31")), day("2026-12-01"));
+    }
+
+    #[test]
+    fn 年をまたいで週を移る() {
+        let days = week(day("2027-01-01"));
+        assert_eq!(days[0], day("2026-12-28"));
+        assert_eq!(days[6], day("2027-01-03"));
+        assert_eq!(turn_week(day("2027-01-01"), true), day("2027-01-04"));
+        assert_eq!(turn_week(day("2027-01-01"), false), day("2026-12-21"));
+    }
+
+    #[test]
+    fn 関係するプロジェクトを見つける() {
+        let head = "---\n種類: プロジェクト\n状態: 進行中\n---\n";
+        let project =
+            |name: &str| from_document(&Path::new(name).join("概要.md"), &parse(head)).unwrap();
+        let projects = [project("サイト"), project("サイト改善"), project("Tool")];
+        let names = Names::new(&projects);
+        let list = |text: &str| -> Vec<String> {
+            let paths = names.find(text);
+            let dirs = paths.iter().map(|p| p.parent().unwrap().display());
+            dirs.map(|dir| dir.to_string()).collect()
+        };
+        assert_eq!(list("サイト改善の話"), ["サイト改善"]);
+        assert_eq!(list("サイト改善と、サイトの話"), ["サイト", "サイト改善"]);
+        assert_eq!(list("[[10_projects/tool/概要]]"), ["Tool"]);
+        assert!(list("ほかの話").is_empty());
+
+        // 議事録は、`プロジェクト:` があればそれだけ。宿題も同じプロジェクトになる
+        let minutes = |project: &str| {
+            let text = format!(
+                "---\n種類: 議事録\n日付: 2026-12-22\n{project}---\n## 決まったこと\n- Tool を使う\n## 宿題\n- [ ] 自分：調べる（12/28まで）\n"
+            );
+            Minutes::new(Path::new("a.md"), parse(&text)).unwrap()
+        };
+        let about = |minutes: Minutes| -> Vec<Vec<PathBuf>> {
+            let found = collect(&[], &projects, &[minutes], day("2026-12-23"));
+            found.into_iter().map(|entry| entry.projects).collect()
+        };
+        let path = |name: &str| vec![Path::new(name).join("概要.md")];
+        assert_eq!(about(minutes("")), [path("Tool"), path("Tool")]);
+        assert_eq!(
+            about(minutes("プロジェクト: サイト改善\n")),
+            [path("サイト改善"), path("サイト改善")]
+        );
     }
 
     #[test]
