@@ -30,9 +30,9 @@ use gpui::{
     CursorStyle, Div, Entity, FocusHandle, FontWeight, HighlightStyle, InteractiveElement,
     InteractiveText, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
     ParentElement, PathPromptOptions, Pixels, Point, Render, Rgba, ScrollHandle, ScrollWheelEvent,
-    StatefulInteractiveElement, Styled, StyledText, Task, TextLayout, WeakEntity, Window, actions,
-    canvas, combine_highlights, div, fill, img, point, prelude::FluentBuilder, px, relative, rems,
-    rgb, size,
+    Size, StatefulInteractiveElement, Styled, StyledText, Task, TextLayout, WeakEntity, Window,
+    actions, canvas, combine_highlights, div, fill, img, point, prelude::FluentBuilder, px,
+    relative, rems, rgb, size,
 };
 
 use crate::bookmarks::Bookmark;
@@ -2178,16 +2178,28 @@ impl Render for Viewer {
                 MouseButton::Left,
                 cx.listener(|this, _, window, _| this.focus_handle.focus(window)),
             )
-            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
-                this.set_zoom(this.zoom + 0.1);
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+                if this.picture_in_front() {
+                    this.step_picture(1, window, cx);
+                } else {
+                    this.set_zoom(this.zoom + 0.1);
+                }
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
-                this.set_zoom(this.zoom - 0.1);
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                if this.picture_in_front() {
+                    this.step_picture(-1, window, cx);
+                } else {
+                    this.set_zoom(this.zoom - 0.1);
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
-                this.set_zoom(1.0);
+                if this.picture_in_front() {
+                    this.fit_picture(cx);
+                } else {
+                    this.set_zoom(1.0);
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Reload, _, cx| {
@@ -2334,7 +2346,11 @@ impl Render for Viewer {
                     )),
                 ))
             })
-            .children(self.zoomed.as_ref().map(|z| self.render_zoomed(z, cx)))
+            .children(
+                self.zoomed
+                    .as_ref()
+                    .map(|z| self.render_zoomed(z, window, cx)),
+            )
             .when(self.settings_open, |d| d.child(self.render_settings(cx)))
             .children(self.search.as_ref().map(|s| self.render_search(s, cx)))
             .when(self.memo_open, |d| d.child(self.render_memo(cx)))
