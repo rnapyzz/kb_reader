@@ -340,22 +340,7 @@ fn image(rest: &str) -> Option<(Embed, String)> {
 
     let r = rest.strip_prefix("![")?;
     let (alt, r) = r.split_once("](")?;
-    // `画像 (1).png` のように、名前にかっこが入っていることがある
-    let mut depth = 0;
-    let end = r.find(|c| {
-        depth += match c {
-            '(' => 1,
-            ')' => -1,
-            _ => 0,
-        };
-        depth < 0
-    })?;
-    let inner = r[..end].trim();
-    let target = match inner.strip_prefix('<').and_then(|t| t.split_once('>')) {
-        Some((target, _)) => target,
-        // 後ろの `"題"` は外す
-        None => inner.split(" \"").next()?.trim(),
-    };
+    let (target, end) = destination(r)?;
     let (alt, width) = match alt.rsplit_once('|') {
         Some((text, option)) if size(option).is_some() => (text, size(option)),
         _ => (alt, None),
@@ -371,6 +356,27 @@ fn image(rest: &str) -> Option<(Embed, String)> {
         alt => format!("画像：{alt}（{}）", short(target)),
     };
     Some((embed, shown))
+}
+
+/// `[文字](` の続きから、飛び先と、閉じるかっこの場所を読む
+fn destination(r: &str) -> Option<(&str, usize)> {
+    // `資料 (1).pdf` のように、名前にかっこが入っていることがある
+    let mut depth = 0;
+    let end = r.find(|c| {
+        depth += match c {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+        };
+        depth < 0
+    })?;
+    let inner = r[..end].trim();
+    let target = match inner.strip_prefix('<').and_then(|t| t.split_once('>')) {
+        Some((target, _)) => target,
+        // 後ろの `"題"` は外す
+        None => inner.split(" \"").next()?.trim(),
+    };
+    Some((target, end))
 }
 
 /// 長すぎる名前（画像の中身をそのまま書いたものなど）は、途中で切る
@@ -438,8 +444,7 @@ pub fn inline(src: &str) -> (String, Vec<(Range<usize>, Inline)>) {
         }
         if let Some(r) = rest.strip_prefix('[') {
             if let Some(close) = r.find("](") {
-                if let Some(paren) = r[close + 2..].find(')') {
-                    let target = &r[close + 2..close + 2 + paren];
+                if let Some((target, paren)) = destination(&r[close + 2..]) {
                     push(&mut out, &r[..close], Inline::Link(target.to_string()));
                     rest = &r[close + 2 + paren + 1..];
                     continue;
@@ -458,6 +463,20 @@ pub fn inline(src: &str) -> (String, Vec<(Range<usize>, Inline)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn リンクの飛び先にかっこや題があっても読む() {
+        for (src, target) in [
+            ("[発表](資料 (1).pdf)です", "資料 (1).pdf"),
+            ("[発表](<資料 (1).pdf>)です", "資料 (1).pdf"),
+            ("[発表](資料.pdf \"題\")です", "資料.pdf"),
+            ("[発表](資料.pdf)です", "資料.pdf"),
+        ] {
+            let (text, spans) = inline(src);
+            assert_eq!(text, "発表です", "{src}");
+            assert_eq!(spans[0].1, Inline::Link(target.to_string()), "{src}");
+        }
+    }
 
     #[test]
     fn frontmatterを本文から外す() {

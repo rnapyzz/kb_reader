@@ -310,8 +310,7 @@ impl Viewer {
                                 .border_color(rgb(theme.border))
                                 .text_color(rgb(theme.accent))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open(path.clone());
-                                    cx.notify();
+                                    this.follow(path.clone(), cx);
                                 }))
                                 .into_any_element(),
                             None => muted("元の書き起こしが見つかりません", theme)

@@ -169,7 +169,7 @@ fn is_photo(name: &str) -> bool {
 }
 
 /// `%20` のような書き方を、もとの文字に戻す
-fn decode(text: &str) -> String {
+pub fn decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;

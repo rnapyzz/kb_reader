@@ -18,6 +18,7 @@ mod menu;
 mod minimap;
 mod notes;
 mod order;
+mod papers;
 mod people;
 mod photo;
 mod projects;

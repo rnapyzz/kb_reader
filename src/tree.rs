@@ -6,6 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::papers;
+
 /// ツリーの1つ。children が Some ならフォルダ、None ならファイル
 pub struct Node {
     pub path: PathBuf,
@@ -15,7 +17,7 @@ pub struct Node {
 
 /// フォルダの中を、下の階層まで全部読む（再帰）。
 /// - 頭に `.` がつくもの（`.git`、`.obsidian` など）は除く
-/// - ファイルは `.md` だけ。`.md` が1つもないフォルダも除く
+/// - ファイルは `.md` と資料（PDF など）だけ。どちらも1つもないフォルダは除く
 /// - フォルダが先、ファイルがあと。それぞれ名前順
 pub fn load(dir: &Path) -> Vec<Node> {
     let Ok(entries) = read_dir(dir) else {
@@ -41,6 +43,13 @@ pub fn load(dir: &Path) -> Vec<Node> {
             }
         } else if path.extension().is_some_and(|ext| ext == "md") {
             let name = name.trim_end_matches(".md").to_string();
+            files.push(Node {
+                path,
+                name,
+                children: None,
+            });
+        } else if papers::is_paper(&path) {
+            // 資料は、種類が分かるように `.pdf` なども名前に残す
             files.push(Node {
                 path,
                 name,
@@ -84,14 +93,19 @@ fn push_rows<'a>(
     }
 }
 
-/// ツリーの中のファイルを、全部1つのリストにする（リンクの飛び先を探すときに使う）
-pub fn all_files(nodes: &[Node]) -> Vec<PathBuf> {
-    let mut files = Vec::new();
+/// ツリーの中のファイルを、全部1つのリストにする。ページ（.md）と、資料（PDF など）に分けて返す
+pub fn all_files(nodes: &[Node]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut files, mut papers) = (Vec::new(), Vec::new());
     for node in nodes {
         match &node.children {
-            Some(children) => files.extend(all_files(children)),
+            Some(children) => {
+                let (below, papers_below) = all_files(children);
+                files.extend(below);
+                papers.extend(papers_below);
+            }
+            None if papers::is_paper(&node.path) => papers.push(node.path.clone()),
             None => files.push(node.path.clone()),
         }
     }
-    files
+    (files, papers)
 }

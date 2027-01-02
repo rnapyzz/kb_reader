@@ -46,7 +46,8 @@ use crate::menu::Menu;
 use crate::minimap::Geometry;
 use crate::notes::{self, NoteFile};
 use crate::order;
-use crate::photo::Photos;
+use crate::papers;
+use crate::photo::{self, Photos};
 use crate::projects::{self, Deadline, Project, days_ago, days_left};
 use crate::search::Found;
 use crate::selection::{Piece, Position, Selection, word_at};
@@ -183,6 +184,8 @@ pub struct Viewer {
     tree: Vec<Node>,
     /// ツリーの中の全部のファイル。リンクの飛び先を探すときに使う
     files: Vec<PathBuf>,
+    /// 資料（PDF など）。押すと、いつものアプリで開く
+    papers: Vec<PathBuf>,
     /// 開いているフォルダ
     expanded: HashSet<PathBuf>,
     selected: Option<PathBuf>,
@@ -303,6 +306,7 @@ impl Viewer {
             root: None,
             tree: Vec::new(),
             files: Vec::new(),
+            papers: Vec::new(),
             expanded: HashSet::new(),
             selected: None,
             document: None,
@@ -364,7 +368,7 @@ impl Viewer {
     /// 開くフォルダを決めて、ツリーを読み直す
     fn set_root(&mut self, root: PathBuf) {
         self.tree = tree::load(&root);
-        self.files = tree::all_files(&self.tree);
+        (self.files, self.papers) = tree::all_files(&self.tree);
         self.note_files = notes::load(&self.files);
         self.expanded.clear();
         self.selected = None;
@@ -402,7 +406,7 @@ impl Viewer {
         };
         self.photos.get_mut().refresh();
         self.tree = tree::load(&root);
-        self.files = tree::all_files(&self.tree);
+        (self.files, self.papers) = tree::all_files(&self.tree);
         self.note_files = notes::load(&self.files);
         self.relink_bookmarks();
         if self.projects.is_some() {
@@ -522,6 +526,25 @@ impl Viewer {
         self.remember();
         self.reveal(&path);
         self.select(path);
+    }
+
+    /// 一覧やリンクで押したものを開く。ページはこの画面に出し、資料はいつものアプリに任せる
+    fn follow(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !papers::is_paper(&path) {
+            self.open(path);
+        } else if self
+            .root
+            .as_ref()
+            .is_some_and(|r| papers::can_open(&path, r))
+        {
+            self.notice = None;
+            cx.open_with_system(&path);
+        } else {
+            self.notice = Some(
+                "この資料は開けません。ファイルがなくなったか、フォルダの外にあります".to_string(),
+            );
+        }
+        cx.notify();
     }
 
     /// 今出しているものを、「戻る」のために覚えておく
@@ -660,11 +683,19 @@ impl Viewer {
     /// - `[[ページ名]]`：どのフォルダにあっても、名前が合えば見つける
     /// - `[[フォルダ/ページ名]]`：パスの後ろが合うものを見つける
     /// - `[文字](となりのファイル.md)`：今のファイルと同じフォルダから探す
+    /// - `資料.pdf` のように書いてあれば、資料も同じように探す
     fn resolve(&self, target: &str) -> Option<PathBuf> {
         // `#見出し` は外す。URL（外のページ）は、このアプリでは開かない
         let target = target.split('#').next().unwrap_or("").trim();
         if target.is_empty() || target.contains("://") || target.starts_with("mailto:") {
             return None;
+        }
+        let root = self.root.as_ref()?;
+        let page = self.selected.as_deref();
+        let paper = |target: &str| papers::find(target, page, root, &self.papers);
+        // `%20` のような書き方は、そのままで見つからないときだけ、もとの文字に戻す
+        if let Some(path) = paper(target).or_else(|| paper(&photo::decode(target))) {
+            return Some(path);
         }
         let target = target.trim_end_matches(".md");
 
@@ -677,7 +708,6 @@ impl Viewer {
         }
 
         // ナレッジベース全体から、パスの後ろが合うもの。いくつかあれば浅いほう
-        let root = self.root.as_ref()?;
         let suffix = format!("/{target}");
         self.files
             .iter()
@@ -1163,7 +1193,7 @@ impl Viewer {
                         if is_folder {
                             this.toggle(path.clone());
                         } else {
-                            this.open(path.clone());
+                            this.follow(path.clone(), cx);
                         }
                         cx.notify();
                     }))
@@ -1176,6 +1206,16 @@ impl Viewer {
                             .truncate()
                             .child(node.name.clone()),
                     )
+                    // 別のアプリで開くものの印
+                    .when(papers::is_paper(&node.path), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(rgb(self.theme.muted))
+                                .child("↗"),
+                        )
+                    })
             }))
     }
 
@@ -2143,8 +2183,7 @@ impl Viewer {
                         if this.selection.is_some_and(|s| !s.is_empty()) {
                             return;
                         }
-                        this.open(path);
-                        cx.notify();
+                        this.follow(path, cx);
                     })
                     .ok();
             })
