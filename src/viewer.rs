@@ -42,6 +42,7 @@ use crate::diagram::{self, Picture, Rasterize};
 
 use crate::input::{Cancel, Submit, TextInput};
 use crate::markdown::{self, Block, Document, Embed, Inline, Marker};
+use crate::memo;
 use crate::menu::Menu;
 use crate::minimap::Geometry;
 use crate::notes::{self, NoteFile};
@@ -212,6 +213,10 @@ pub struct Viewer {
     /// ひとことメモの入力欄。閉じても、書きかけの文字が残るようにここで持つ
     memo_input: Entity<TextInput>,
     memo_error: Option<String>,
+    /// メモを入れるフォルダ。まだ決まっていなければ None
+    memo_place: Option<PathBuf>,
+    /// 入れるフォルダを選んでいるあいだの、候補
+    memo_choices: Option<Vec<memo::Choice>>,
     /// 議事録の一覧の絞り込み。議事録を開いて戻っても、文字が残るようにここで持つ
     meeting_filter: Entity<TextInput>,
     /// 付箋のファイル（あれば）。左の一覧の上に出す
@@ -320,6 +325,8 @@ impl Viewer {
             memo_open: false,
             memo_input: cx.new(|cx| TextInput::new("思いついたこと、気づいたこと", cx)),
             memo_error: None,
+            memo_place: None,
+            memo_choices: None,
             meeting_filter,
             note_files: Vec::new(),
             draft: None,

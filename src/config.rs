@@ -1,4 +1,4 @@
-//! 設定ファイル。開くフォルダの場所、文字の大きさ、テーマ、ミニマップと左の一覧の出し方、一覧の並び順、ブックマーク、隠したメニュー、カレンダーの出し方を覚えておく。
+//! 設定ファイル。開くフォルダの場所、文字の大きさ、テーマ、ミニマップと左の一覧の出し方、一覧の並び順、ブックマーク、隠したメニュー、カレンダーの出し方、メモを入れるフォルダを覚えておく。
 //! 置き場所は OS の決まった場所（Mac なら ~/Library/Application Support/kb_reader/config.toml）
 
 use std::{
@@ -37,6 +37,8 @@ pub struct Config {
     pub bookmarks_open: Option<bool>,
     /// ブックマーク。開いたフォルダの場所ごとに分ける（書き方は bookmarks.rs）
     pub bookmarks: Option<BTreeMap<String, Vec<String>>>,
+    /// メモを入れるフォルダ。開いたフォルダの場所ごとに、そこから見た場所で覚える（空なら、開いたフォルダそのもの）
+    pub memo_places: Option<BTreeMap<String, String>>,
 }
 
 /// 設定を置くフォルダの名前
